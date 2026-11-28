@@ -43,10 +43,16 @@ def _fallback_from_text(text: str) -> dict:
         if match and len(match.group(2)) >= 2:
             amount = match.group(1).strip()
             name = match.group(2).strip()
+        from services.quantity import interpret_label
+        interp = interpret_label(amount) if amount else None
+        qty_val = interp["quantity"] if interp and interp["tracking_mode"] == "exact" else None
+        unit_val = interp["unit"] if interp and interp["tracking_mode"] == "exact" else None
         items.append(
             ParsedGroceryItem(
                 name=name[:80],
                 quantity_label=amount or "enough",
+                quantity=qty_val,
+                unit=unit_val,
                 storage="pantry",
                 brand_variant=None,
                 use_soon=False,

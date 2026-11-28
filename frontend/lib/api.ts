@@ -236,3 +236,121 @@ export function tonightRecommendations(tag = "All") {
     `/api/recommendations/tonight?${params.toString()}`,
   );
 }
+
+export function addStock(itemId: string, quantity: string | number, unit: string) {
+  return request<PantryItem>(`/api/pantry/${itemId}/add-stock`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quantity, unit }),
+  });
+}
+
+export function setRemainingStock(itemId: string, quantity: string | number, unit: string) {
+  return request<PantryItem>(`/api/pantry/${itemId}/set-remaining`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ quantity, unit }),
+  });
+}
+
+export function markPantryItemOut(itemId: string) {
+  return request<PantryItem>(`/api/pantry/${itemId}/mark-out`, {
+    method: "POST",
+  });
+}
+
+export function cookPreview(ingredients: { name: string; quantity?: string | null; unit?: string | null; role?: string }[], recipeServings?: number | null, chosenServings?: number | null) {
+  return request<import("./pantry").MealPlanResult>("/api/pantry/cook/preview", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ingredients,
+      recipe_servings: recipeServings,
+      servings: chosenServings,
+    }),
+  });
+}
+
+export function quantityCheck(ingredients: { name: string; quantity?: string | null; unit?: string | null; role?: string }[], recipeServings?: number | null, chosenServings?: number | null) {
+  return request<import("./pantry").MealPlanResult>("/api/pantry/quantity-check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ingredients,
+      recipe_servings: recipeServings,
+      servings: chosenServings,
+    }),
+  });
+}
+
+export function cookConfirm(idempotencyKey: string, lines: {
+  pantry_item_id: string;
+  skip?: boolean;
+  usage_quantity?: string | number | null;
+  usage_unit?: string | null;
+  expected_quantity?: string | number | null;
+  approximate_status?: "unchanged" | "enough" | "low" | "out" | null;
+}[]) {
+  return request<{ status: string; event_id: string; items: PantryItem[] }>("/api/pantry/cook/confirm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idempotency_key: idempotencyKey, lines }),
+  });
+}
+
+export function cookUndo(eventId: string) {
+  return request<{ status: string; event_id: string }>("/api/pantry/cook/undo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event_id: eventId }),
+  });
+}
+
+export function addDeficitsToShopping(recipeId: string, servings: number, lines: {
+  name: string;
+  required_quantity?: string | number | null;
+  required_unit?: string | null;
+  purchase_quantity?: string | number | null;
+  purchase_unit?: string | null;
+}[], combine = false, occasionId?: string | null) {
+  return request<{ items: ShoppingItem[] }>("/api/shopping-list/from-deficits", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      recipe_id: recipeId,
+      servings,
+      lines,
+      combine,
+      occasion_id: occasionId,
+    }),
+  });
+}
+
+export function transferShoppingToPantry(idempotencyKey: string, lines: {
+  shopping_item_id: string;
+  name?: string;
+  tracking_mode?: "exact" | "approximate";
+  quantity?: string | number | null;
+  unit?: string | null;
+  stock_status?: string;
+  brand_variant?: string | null;
+  storage: StoragePlace;
+  expiry_date?: string | null;
+  use_soon?: boolean;
+  target_pantry_item_id?: string | null;
+}[]) {
+  return request<{
+    status: string;
+    event_id: string;
+    moved_item_ids: string[];
+    inserted_count: number;
+    updated_count: number;
+    conflicts: { pantry_item_id?: string; reason?: string }[];
+    items: PantryItem[];
+  }>("/api/shopping-list/transfer", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ idempotency_key: idempotencyKey, lines }),
+  });
+}
+

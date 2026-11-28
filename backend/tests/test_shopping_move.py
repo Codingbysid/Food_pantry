@@ -110,7 +110,7 @@ class ShoppingMoveTests(unittest.TestCase):
         self.assertTrue(body["pantry_items"][0]["use_soon"])
         self.assertEqual(self.store.tables["shopping_list"], [])
         milk = next(row for row in self.store.tables["pantry_items"] if row["name"] == "Milk")
-        self.assertEqual(milk["quantity_label"], "1L")
+        self.assertIn(milk["quantity_label"], ("1 L", "1L"))
         self.assertTrue(milk["use_soon"])
 
     def test_duplicate_names_do_not_crash_and_keep_variants(self):

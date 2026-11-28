@@ -2,17 +2,21 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
+  addDeficitsToShopping,
   confirmGroceries,
   deletePantryItem,
   listPantry,
+  markPantryItemOut,
   parseGroceries,
   syncStaples,
   updatePantryItem,
 } from "@/lib/api";
 import type { GroceryDestination, PantryDraft, PantryItem, StoragePlace } from "@/lib/pantry";
 import { STORAGE_OPTIONS } from "@/lib/pantry";
+import { formatStockDisplay, UNITS } from "@/lib/quantity";
 import { STAPLES } from "@/lib/staples";
 import { Shell } from "./Shell";
+import { StockSheet } from "./StockSheet";
 
 type Tab = "all" | "use_soon" | StoragePlace;
 type DraftRow = PantryDraft & { clientId: string };
@@ -88,6 +92,7 @@ export function PantryScreen() {
   const [confirming, setConfirming] = useState(false);
   const [staplesOpen, setStaplesOpen] = useState(false);
   const [savingStaples, setSavingStaples] = useState(false);
+  const [stockSheetItem, setStockSheetItem] = useState<{ item: PantryItem; mode: "add" | "set" } | null>(null);
 
   async function load(nextTab = tab) {
     const rows = await listPantry(
@@ -366,7 +371,7 @@ export function PantryScreen() {
                     {item.is_staple ? " · staple" : ""}
                   </p>
                 </div>
-                <div className="flex gap-3">
+                <div className="flex gap-2">
                   <button type="button" onClick={() => startEdit(item)} className="text-sm font-semibold">
                     Edit
                   </button>
@@ -378,7 +383,26 @@ export function PantryScreen() {
               {editingId === item.id && editDraft ? (
                 <div className="mt-3 grid gap-2">
                   <input aria-label="Item name" value={editDraft.name} onChange={(event) => setEditDraft({ ...editDraft, name: event.target.value })} className="h-11 rounded-xl bg-[#f6f1e8] px-3" />
-                  <input aria-label="Quantity" value={editDraft.quantity_label || ""} onChange={(event) => setEditDraft({ ...editDraft, quantity_label: event.target.value })} className="h-11 rounded-xl bg-[#f6f1e8] px-3" />
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      aria-label="Quantity amount"
+                      inputMode="decimal"
+                      placeholder="Amount (e.g. 500)"
+                      value={editDraft.quantity !== undefined && editDraft.quantity !== null ? String(editDraft.quantity) : ""}
+                      onChange={(event) => setEditDraft({ ...editDraft, quantity: event.target.value || null, tracking_mode: event.target.value ? "exact" : "approximate" })}
+                      className="h-11 rounded-xl bg-[#f6f1e8] px-3"
+                    />
+                    <select
+                      aria-label="Unit"
+                      value={editDraft.unit || "g"}
+                      onChange={(event) => setEditDraft({ ...editDraft, unit: event.target.value })}
+                      className="h-11 rounded-xl bg-[#f6f1e8] px-3 font-semibold"
+                    >
+                      {UNITS.map((u) => (
+                        <option key={u} value={u}>{u}</option>
+                      ))}
+                    </select>
+                  </div>
                   <input aria-label="Brand or variant" value={editDraft.brand_variant || ""} onChange={(event) => setEditDraft({ ...editDraft, brand_variant: event.target.value || null })} className="h-11 rounded-xl bg-[#f6f1e8] px-3" placeholder="Brand or variant" />
                   <select aria-label="Storage" value={editDraft.storage} onChange={(event) => setEditDraft({ ...editDraft, storage: event.target.value as StoragePlace })} className="h-11 rounded-xl bg-[#f6f1e8] px-3">
                     {STORAGE_OPTIONS.map((place) => (
@@ -391,41 +415,97 @@ export function PantryScreen() {
                   </button>
                 </div>
               ) : null}
-              <div className="mt-3 flex flex-wrap gap-2">
-                {amount !== "enough" && amount !== "low" ? (
-                  <span className="inline-flex h-10 items-center rounded-full bg-[#efeae2] px-3 text-sm font-semibold">
-                    {item.quantity_label}
-                  </span>
+              <div className="mt-3 flex flex-wrap gap-2 items-center">
+                <span className="inline-flex h-9 items-center rounded-full bg-[#efeae2] px-3 text-sm font-semibold">
+                  {formatStockDisplay(item)}
+                </span>
+                {item.tracking_mode === "exact" ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setStockSheetItem({ item, mode: "add" })}
+                      className="h-9 rounded-full bg-[#f6f1e8] px-3 text-xs font-semibold text-herb hover:bg-black/5"
+                    >
+                      + Add stock
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStockSheetItem({ item, mode: "set" })}
+                      className="h-9 rounded-full bg-[#f6f1e8] px-3 text-xs font-semibold text-ink hover:bg-black/5"
+                    >
+                      Set remaining
+                    </button>
+                  </>
                 ) : null}
                 <button
                   type="button"
-                  aria-pressed={amount === "enough"}
-                  onClick={() => patchItem(item, { quantity_label: "enough" })}
-                  className={`h-10 rounded-full px-3 text-sm font-semibold ${
-                    amount === "enough" ? "bg-herb text-white" : "bg-[#efeae2]"
+                  aria-pressed={(item.stock_status || amount) === "enough"}
+                  onClick={() => patchItem(item, { stock_status: "enough", quantity_label: "enough" })}
+                  className={`h-9 rounded-full px-3 text-xs font-semibold ${
+                    (item.stock_status || amount) === "enough" ? "bg-herb text-white" : "bg-[#efeae2]"
                   }`}
                 >
                   Enough
                 </button>
                 <button
                   type="button"
-                  aria-pressed={amount === "low"}
-                  onClick={() => patchItem(item, { quantity_label: "low" })}
-                  className={`h-10 rounded-full px-3 text-sm font-semibold ${
-                    amount === "low" ? "bg-[#9a3412] text-white" : "bg-[#efeae2]"
+                  aria-pressed={(item.stock_status || amount) === "low"}
+                  onClick={() => patchItem(item, { stock_status: "low", quantity_label: "low" })}
+                  className={`h-9 rounded-full px-3 text-xs font-semibold ${
+                    (item.stock_status || amount) === "low" ? "bg-[#9a3412] text-white" : "bg-[#efeae2]"
                   }`}
                 >
                   Low
                 </button>
                 <button
                   type="button"
+                  aria-pressed={(item.stock_status || amount) === "out"}
+                  onClick={async () => {
+                    try {
+                      const updated = await markPantryItemOut(item.id);
+                      setItems((curr) => curr?.map((r) => (r.id === item.id ? updated : r)) ?? curr);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Failed to mark out.");
+                    }
+                  }}
+                  className={`h-9 rounded-full px-3 text-xs font-semibold ${
+                    (item.stock_status || amount) === "out" ? "bg-black/80 text-white" : "bg-[#efeae2]"
+                  }`}
+                >
+                  Mark out
+                </button>
+                <button
+                  type="button"
                   aria-pressed={item.use_soon}
                   onClick={() => patchItem(item, { use_soon: !item.use_soon })}
-                  className={`h-10 rounded-full px-3 text-sm font-semibold ${
+                  className={`h-9 rounded-full px-3 text-xs font-semibold ${
                     item.use_soon ? "bg-banner text-banner-ink" : "bg-[#efeae2]"
                   }`}
                 >
                   Use soon
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await addDeficitsToShopping("", 1, [
+                        {
+                          name: item.name,
+                          required_quantity: item.quantity,
+                          required_unit: item.unit,
+                          purchase_quantity: item.quantity,
+                          purchase_unit: item.unit,
+                        },
+                      ]);
+                      setError("");
+                      alert(`Added ${item.name} to shopping list.`);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : "Failed to add to shopping.");
+                    }
+                  }}
+                  className="h-9 rounded-full bg-[#f6f1e8] px-3 text-xs font-semibold text-muted hover:text-ink"
+                >
+                  + To shopping
                 </button>
               </div>
             </li>
@@ -650,6 +730,17 @@ export function PantryScreen() {
             </ul>
           </div>
         </div>
+      ) : null}
+
+      {stockSheetItem ? (
+        <StockSheet
+          item={stockSheetItem.item}
+          mode={stockSheetItem.mode}
+          onClose={() => setStockSheetItem(null)}
+          onSuccess={(updated) => {
+            setItems((curr) => curr?.map((r) => (r.id === updated.id ? updated : r)) ?? curr);
+          }}
+        />
       ) : null}
     </Shell>
   );

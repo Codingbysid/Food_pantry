@@ -11,6 +11,7 @@ import { Brand, Shell } from "./Shell";
 
 const EMPTY_BUCKETS: TonightBuckets = {
   ready_to_cook: [],
+  check_quantities: [],
   works_with_swap: [],
   almost_there: [],
   needs_adaptation: [],
@@ -28,6 +29,11 @@ const SECTIONS: { key: keyof TonightBuckets; title: string; subtitle: string }[]
     key: "ready_to_cook",
     title: "Ready to cook",
     subtitle: "Core and flexible ingredients are already in the pantry",
+  },
+  {
+    key: "check_quantities",
+    title: "Check quantities",
+    subtitle: "The names match, but a required amount still needs checking.",
   },
   {
     key: "works_with_swap",

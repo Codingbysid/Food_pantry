@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from supabase import create_client
 
@@ -11,6 +11,9 @@ from schemas import IngestUrlRequest, RecipeCreate
 from schemas_adapt import AdaptRecipeRequest, PostCookRequest, SaveAdaptationRequest
 from schemas_pantry import BulkConfirmRequest, PantryItemUpdate, PantryMatchRequest, StaplesSyncRequest
 from services.identity import same_identity
+from services.inventory import visible_to
+from services.quantity import QuantityError, stock_fields_from_input
+from routes_inventory import router as inventory_router
 from routes_shopping import router as shopping_router
 from services.adapter import adapt_recipe_with_pantry
 from services.extractor import extract_recipe_from_fallback, extract_recipe_from_reel
@@ -26,6 +29,7 @@ app = FastAPI(title="Pantry API", version="0.1.0")
 
 app.include_router(profile_router, prefix="/api")
 app.include_router(shopping_router, prefix="/api")
+app.include_router(inventory_router, prefix="/api")
 
 app.add_middleware(
     CORSMiddleware,
@@ -218,17 +222,35 @@ def _clean_name(value: str) -> str:
     return " ".join(value.strip().split())
 
 
-def _pantry_row(item) -> dict:
+def _request_user(user_id: Optional[str]) -> Optional[str]:
+    text = (user_id or "").strip()
+    return text or None
+
+
+def _pantry_row(item, user_id: Optional[str] = None) -> dict:
     expiry = (item.expiry_date or "").strip() or None
-    return {
+    payload = item.model_dump()
+    try:
+        fields = stock_fields_from_input(payload)
+    except QuantityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    row = {
         "name": _clean_name(item.name),
-        "quantity_label": (item.quantity_label or "enough").strip() or "enough",
         "storage": item.storage,
         "brand_variant": (item.brand_variant or "").strip() or None,
         "is_staple": item.is_staple,
         "use_soon": item.use_soon,
         "expiry_date": expiry,
+        "package_count": payload.get("package_count"),
+        "package_size": payload.get("package_size"),
+        "package_unit": payload.get("package_unit"),
+        "low_stock_threshold": payload.get("low_stock_threshold"),
+        "low_stock_unit": payload.get("low_stock_unit"),
+        **fields,
     }
+    if user_id:
+        row["user_id"] = user_id
+    return row
 
 
 @app.post("/api/pantry/parse")
@@ -256,20 +278,31 @@ async def parse_pantry(
 
 
 @app.post("/api/pantry/confirm")
-def confirm_groceries(body: BulkConfirmRequest):
+def confirm_groceries(body: BulkConfirmRequest, x_user_id: Optional[str] = Header(default=None)):
     rows = [item for item in body.items if _clean_name(item.name)]
     if not rows:
         raise HTTPException(status_code=422, detail="Add at least one item.")
 
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
     if body.destination == "pantry":
-        payload = [_pantry_row(item) for item in rows]
+        payload = [_pantry_row(item, user_id) for item in rows]
         result = supabase.table("pantry_items").insert(payload).execute()
     else:
-        payload = [
-            {"name": _clean_name(item.name), "quantity_label": (item.quantity_label or "").strip() or None}
-            for item in rows
-        ]
+        payload = []
+        for item in rows:
+            stock = _pantry_row(item, user_id)
+            payload.append(
+                {
+                    "name": stock["name"],
+                    "quantity_label": stock.get("quantity_label"),
+                    "tracking_mode": stock.get("tracking_mode"),
+                    "quantity": stock.get("quantity"),
+                    "unit": stock.get("unit"),
+                    "stock_status": stock.get("stock_status"),
+                    **({"user_id": user_id} if user_id else {}),
+                }
+            )
         result = supabase.table("shopping_list").insert(payload).execute()
     return {"destination": body.destination, "items": result.data or []}
 
@@ -278,9 +311,11 @@ def confirm_groceries(body: BulkConfirmRequest):
 def list_pantry(
     storage: Optional[str] = Query(None),
     use_soon: Optional[bool] = Query(None),
+    x_user_id: Optional[str] = Header(default=None),
 ):
     if storage and storage not in {"fridge", "freezer", "pantry"}:
         raise HTTPException(status_code=422, detail="Storage must be fridge, freezer, or pantry.")
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
     query = supabase.table("pantry_items").select("*").order("name")
     if storage:
@@ -288,17 +323,22 @@ def list_pantry(
     if use_soon is not None:
         query = query.eq("use_soon", use_soon)
     result = query.execute()
-    return result.data or []
+    return [row for row in (result.data or []) if visible_to(row, user_id)]
 
 
 @app.post("/api/pantry/match")
-def match_pantry_ingredients(body: PantryMatchRequest):
+def match_pantry_ingredients(body: PantryMatchRequest, x_user_id: Optional[str] = Header(default=None)):
     names = [name.strip() for name in body.names if name and name.strip()]
     if not names:
         return []
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
     rows = supabase.table("pantry_items").select("*").execute().data or []
-    return [row for row in rows if any(same_identity(row.get("name") or "", name) for name in names)]
+    return [
+        row
+        for row in rows
+        if visible_to(row, user_id) and any(same_identity(row.get("name") or "", name) for name in names)
+    ]
 
 
 @app.post("/api/pantry/staples/sync")
@@ -363,7 +403,7 @@ def sync_staples(body: StaplesSyncRequest):
 
 
 @app.patch("/api/pantry/{item_id}")
-def update_pantry_item(item_id: str, body: PantryItemUpdate):
+def update_pantry_item(item_id: str, body: PantryItemUpdate, x_user_id: Optional[str] = Header(default=None)):
     changes = body.model_dump(exclude_unset=True)
     if not changes:
         raise HTTPException(status_code=422, detail="No pantry changes were sent.")
@@ -373,9 +413,19 @@ def update_pantry_item(item_id: str, body: PantryItemUpdate):
             raise HTTPException(status_code=422, detail="An item needs a name.")
     if "expiry_date" in changes and not (changes["expiry_date"] or "").strip():
         changes["expiry_date"] = None
+    quantity_keys = {"quantity_label", "tracking_mode", "quantity", "unit", "stock_status", "package_count", "package_size", "package_unit"}
+    if quantity_keys.intersection(changes):
+        try:
+            changes.update(stock_fields_from_input(changes))
+        except QuantityError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     changes["updated_at"] = datetime.now(timezone.utc).isoformat()
 
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
+    current = supabase.table("pantry_items").select("*").eq("id", item_id).execute().data or []
+    if not current or not visible_to(current[0], user_id):
+        raise HTTPException(status_code=404, detail="Pantry item not found.")
     result = supabase.table("pantry_items").update(changes).eq("id", item_id).execute()
     rows = result.data or []
     if not rows:
@@ -384,8 +434,12 @@ def update_pantry_item(item_id: str, body: PantryItemUpdate):
 
 
 @app.delete("/api/pantry/{item_id}")
-def delete_pantry_item(item_id: str):
+def delete_pantry_item(item_id: str, x_user_id: Optional[str] = Header(default=None)):
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
+    current = supabase.table("pantry_items").select("*").eq("id", item_id).execute().data or []
+    if not current or not visible_to(current[0], user_id):
+        raise HTTPException(status_code=404, detail="Pantry item not found.")
     result = supabase.table("pantry_items").delete().eq("id", item_id).execute()
     rows = result.data or []
     if not rows:
@@ -394,14 +448,20 @@ def delete_pantry_item(item_id: str):
 
 
 @app.post("/api/pantry/post-cook-update")
-def post_cook_update(body: PostCookRequest):
+def post_cook_update(body: PostCookRequest, x_user_id: Optional[str] = Header(default=None)):
     if not body.updates:
         raise HTTPException(status_code=422, detail="Choose what happened to at least one ingredient.")
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
     updated = []
     removed = []
     missing = []
     for change in body.updates:
+        current_rows = supabase.table("pantry_items").select("*").eq("id", change.pantry_item_id).execute().data or []
+        if not current_rows or not visible_to(current_rows[0], user_id):
+            missing.append(change.pantry_item_id)
+            continue
+        row = current_rows[0]
         if change.new_status == "out":
             result = supabase.table("pantry_items").delete().eq("id", change.pantry_item_id).execute()
             rows = result.data or []
@@ -414,6 +474,7 @@ def post_cook_update(body: PostCookRequest):
             supabase.table("pantry_items")
             .update(
                 {
+                    "stock_status": change.new_status,
                     "quantity_label": change.new_status,
                     "updated_at": datetime.now(timezone.utc).isoformat(),
                 }

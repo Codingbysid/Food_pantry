@@ -3,12 +3,14 @@ from typing import Literal, Optional
 from pydantic import BaseModel
 
 from services.identity import available_swap, identity, known_conflicts, label_is_unverified, matching_items
+from services.quantity import assess_stock, parse_recipe_amount
 
 BucketType = Literal[
     "ready_to_cook",
     "works_with_swap",
     "almost_there",
     "needs_adaptation",
+    "check_quantities",
     "unresolved",
     "use_these_first",
 ]
@@ -34,6 +36,8 @@ class RecipeRecommendation(BaseModel):
     label_checks: list[str] = []
     unresolved_reasons: list[str] = []
     low_stock_warnings: list[str] = []
+    quantity_checks: list[str] = []
+    quantity_shorts: list[str] = []
     why_it_works: str
     what_changes: str
     result_difference: str
@@ -60,6 +64,7 @@ def rank_recipes_for_tonight(
         identity(item.get("name") or "")
         for item in pantry_items
         if str(item.get("quantity_label") or "").strip().lower() == "low"
+        or str(item.get("stock_status") or "").strip().lower() == "low"
     }
 
     buckets: dict[str, list[dict]] = {
@@ -67,6 +72,7 @@ def rank_recipes_for_tonight(
         "works_with_swap": [],
         "almost_there": [],
         "needs_adaptation": [],
+        "check_quantities": [],
         "unresolved": [],
         "use_these_first": [],
     }
@@ -95,15 +101,28 @@ def rank_recipes_for_tonight(
         label_checks: list[str] = []
         low_warnings: list[str] = []
         soon_matches: list[str] = []
+        quantity_checks: list[str] = []
+        quantity_shorts: list[str] = []
+
+        def _on_hand(rows: list[dict]) -> list[dict]:
+            kept = []
+            for row in rows:
+                if str(row.get("stock_status") or "").lower() == "out":
+                    continue
+                if row.get("tracking_mode") == "exact" and str(row.get("quantity")) in {"0", "0.0"}:
+                    continue
+                kept.append(row)
+            return kept
 
         for ingredient in ingredients:
             name = ingredient.get("name") or ""
             role = ingredient.get("role") or "core"
             label = _label(ingredient)
             conflicts.extend(f"{name}: {reason}" for reason in known_conflicts(name, allergies, dietary_rules))
-            owned = matching_items(name, pantry_items)
+            owned = _on_hand(matching_items(name, pantry_items))
             if owned:
-                matched.append(label)
+                required = parse_recipe_amount(ingredient.get("quantity"), ingredient.get("unit"))
+                assessment = assess_stock(required, owned)
                 canonical = identity(name)
                 if canonical in use_soon:
                     soon_matches.append(name.strip())
@@ -111,13 +130,38 @@ def rank_recipes_for_tonight(
                     low_warnings.append(name.strip())
                 if any(label_is_unverified(item, allergies) for item in owned):
                     label_checks.append(name.strip())
+                if assessment["state"] == "enough":
+                    matched.append(label)
+                    continue
+                if assessment["state"] == "short":
+                    quantity_shorts.append(f"{name.strip()}: {assessment['detail']}")
+                    continue
+                has_approx = any(
+                    str(r.get("stock_status") or r.get("quantity_label") or "").lower() in {"enough", "low"}
+                    for r in owned
+                    if r.get("tracking_mode") != "exact"
+                )
+                if has_approx:
+                    matched.append(label)
+                    continue
+                if role != "garnish":
+                    quantity_checks.append(f"{name.strip()}: {assessment['detail']}")
+                else:
+                    missing_garnish.append(label)
                 continue
             if role == "garnish":
                 missing_garnish.append(label)
                 continue
-            replacement = available_swap(name, pantry_items) if role == "flexible" else None
+            replacement = available_swap(name, _on_hand(pantry_items)) if role == "flexible" else None
             if replacement:
-                swap_plan.append(f"Use {replacement.get('name')} instead of {name.strip()}.")
+                required = parse_recipe_amount(ingredient.get("quantity"), ingredient.get("unit"))
+                swap_amount = assess_stock(required, [replacement])
+                if swap_amount["state"] == "enough":
+                    swap_plan.append(f"Use {replacement.get('name')} instead of {name.strip()}.")
+                else:
+                    quantity_checks.append(
+                        f"Check {replacement.get('name')} before using it instead of {name.strip()}."
+                    )
                 missing_flexible.append(label)
                 continue
             missing_required.append(label)
@@ -142,6 +186,12 @@ def rank_recipes_for_tonight(
                 parts.append("Read the label before using " + ", ".join(label_checks) + ". A brand name is not proof it is safe.")
             changes = " ".join(parts)
             difference = "Do not treat this as ready until the conflict or label is resolved."
+        elif not missing_required and (quantity_checks or quantity_shorts):
+            bucket = "check_quantities"
+            why = "The names match, but a required amount still needs checking."
+            notes = quantity_shorts + quantity_checks
+            changes = " ".join(notes) if notes else "Check the amounts before calling this ready."
+            difference = "This is not marked ready until the amounts are confirmed."
         elif not missing_required and not swap_plan:
             bucket = "ready_to_cook"
             why = "The ingredients this dish needs are in the pantry."
@@ -178,7 +228,7 @@ def rank_recipes_for_tonight(
             servings=recipe.get("servings"),
             tags=tags,
             bucket=bucket,
-            is_use_soon_priority=bool(soon_matches) and bucket in {"ready_to_cook", "works_with_swap", "almost_there"},
+            is_use_soon_priority=bool(soon_matches) and bucket in {"ready_to_cook", "works_with_swap", "almost_there", "check_quantities"},
             use_soon_matches=soon_matches,
             matched_items=matched,
             missing_core=missing_core,
@@ -190,6 +240,8 @@ def rank_recipes_for_tonight(
             label_checks=label_checks,
             unresolved_reasons=unresolved,
             low_stock_warnings=low_warnings,
+            quantity_checks=quantity_checks,
+            quantity_shorts=quantity_shorts,
             why_it_works=why,
             what_changes=changes,
             result_difference=difference,

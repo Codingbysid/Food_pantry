@@ -6,8 +6,9 @@ import { getRecipe, listAdaptations } from "@/lib/api";
 import type { SavedAdaptation } from "@/lib/adapt";
 import type { Ingredient, RecipeStep, SavedRecipe } from "@/lib/types";
 import { AdaptDrawer } from "./AdaptDrawer";
+import { CookSheet } from "./CookSheet";
 import { EditableRecipeCard } from "./EditableRecipeCard";
-import { FinishCooking } from "./FinishCooking";
+import { QuantityCheck } from "./QuantityCheck";
 import { Shell } from "./Shell";
 
 export function RecipeDetail({
@@ -22,6 +23,7 @@ export function RecipeDetail({
   const [recipe, setRecipe] = useState<SavedRecipe | null>(null);
   const [adaptations, setAdaptations] = useState<SavedAdaptation[]>([]);
   const [selected, setSelected] = useState("original");
+  const [servings, setServings] = useState<number>(2);
   const [error, setError] = useState("");
   const [adaptOpen, setAdaptOpen] = useState(startAdapt);
   const [cooking, setCooking] = useState(false);
@@ -30,7 +32,10 @@ export function RecipeDetail({
     let cancelled = false;
     getRecipe(id)
       .then((row) => {
-        if (!cancelled) setRecipe(row);
+        if (!cancelled) {
+          setRecipe(row);
+          if (row.servings) setServings(row.servings);
+        }
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message);
@@ -48,7 +53,7 @@ export function RecipeDetail({
   }, [id]);
 
   const active = adaptations.find((item) => item.id === selected) ?? null;
-  const ingredientNames = (active?.adapted_ingredients ?? recipe?.ingredients ?? []).map((item) => item.name);
+  const currentIngredients = active?.adapted_ingredients ?? recipe?.ingredients ?? [];
 
   return (
     <Shell width="narrow">
@@ -102,6 +107,16 @@ export function RecipeDetail({
               />
             )}
 
+            <div className="mt-4">
+              <QuantityCheck
+                recipeId={recipe.id}
+                ingredients={currentIngredients}
+                recipeServings={recipe.servings || 2}
+                chosenServings={servings}
+                onServingsChange={setServings}
+              />
+            </div>
+
             <div className="mt-4 mb-8 flex gap-2">
               <button
                 type="button"
@@ -115,7 +130,7 @@ export function RecipeDetail({
                 onClick={() => setCooking(true)}
                 className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
               >
-                Finish cooking
+                Cook this dish
               </button>
             </div>
           </>
@@ -134,7 +149,17 @@ export function RecipeDetail({
           }}
         />
       ) : null}
-      <FinishCooking ingredientNames={ingredientNames} open={cooking} onClose={() => setCooking(false)} />
+      {recipe ? (
+        <CookSheet
+          recipeId={recipe.id}
+          recipeTitle={active?.adapted_title || recipe.title}
+          ingredients={currentIngredients}
+          recipeServings={recipe.servings || 2}
+          chosenServings={servings}
+          open={cooking}
+          onClose={() => setCooking(false)}
+        />
+      ) : null}
     </Shell>
   );
 }

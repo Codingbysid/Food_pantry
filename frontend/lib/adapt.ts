@@ -55,7 +55,7 @@ export type Recommendation = {
   prep_time_minutes: number | null;
   servings: number | null;
   tags: string[];
-  bucket: "ready_to_cook" | "works_with_swap" | "almost_there" | "needs_adaptation" | "unresolved" | "use_these_first";
+  bucket: "ready_to_cook" | "works_with_swap" | "almost_there" | "needs_adaptation" | "check_quantities" | "unresolved" | "use_these_first";
   is_use_soon_priority: boolean;
   use_soon_matches: string[];
   matched_items: string[];
@@ -68,6 +68,8 @@ export type Recommendation = {
   label_checks: string[];
   unresolved_reasons: string[];
   low_stock_warnings: string[];
+  quantity_checks?: string[];
+  quantity_shorts?: string[];
   why_it_works: string;
   what_changes: string;
   result_difference: string;
@@ -75,6 +77,7 @@ export type Recommendation = {
 
 export type TonightBuckets = {
   ready_to_cook: Recommendation[];
+  check_quantities?: Recommendation[];
   works_with_swap: Recommendation[];
   almost_there: Recommendation[];
   needs_adaptation: Recommendation[];
