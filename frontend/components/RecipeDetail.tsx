@@ -1,0 +1,163 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { getRecipe, listAdaptations } from "@/lib/api";
+import type { SavedAdaptation } from "@/lib/adapt";
+import type { Ingredient, RecipeStep, SavedRecipe } from "@/lib/types";
+import { AdaptDrawer } from "./AdaptDrawer";
+import { EditableRecipeCard } from "./EditableRecipeCard";
+import { FinishCooking } from "./FinishCooking";
+import { Shell } from "./Shell";
+
+export function RecipeDetail({ id, startAdapt = false }: { id: string; startAdapt?: boolean }) {
+  const [recipe, setRecipe] = useState<SavedRecipe | null>(null);
+  const [adaptations, setAdaptations] = useState<SavedAdaptation[]>([]);
+  const [selected, setSelected] = useState("original");
+  const [error, setError] = useState("");
+  const [adaptOpen, setAdaptOpen] = useState(startAdapt);
+  const [cooking, setCooking] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    getRecipe(id)
+      .then((row) => {
+        if (!cancelled) setRecipe(row);
+      })
+      .catch((err: Error) => {
+        if (!cancelled) setError(err.message);
+      });
+    listAdaptations(id)
+      .then((rows) => {
+        if (!cancelled) setAdaptations(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setAdaptations([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [id]);
+
+  const active = adaptations.find((item) => item.id === selected) ?? null;
+  const ingredientNames = (active?.adapted_ingredients ?? recipe?.ingredients ?? []).map((item) => item.name);
+
+  return (
+    <Shell width="narrow">
+      <Link href="/?view=library" className="text-sm font-semibold text-herb">
+        ← Library
+      </Link>
+      <div className="mt-4">
+        {!recipe && !error ? <p className="text-muted">Loading recipe…</p> : null}
+        {error ? (
+          <div role="alert" className="rounded-3xl bg-card px-5 py-6 ring-1 ring-black/5">
+            <p className="font-serif text-3xl">Recipe unavailable</p>
+            <p className="mt-2 text-muted">{error}</p>
+          </div>
+        ) : null}
+        {recipe ? (
+          <>
+            <div className="mb-4 flex gap-2 overflow-x-auto [scrollbar-width:none]">
+              <button
+                type="button"
+                aria-pressed={selected === "original"}
+                onClick={() => setSelected("original")}
+                className={`h-10 shrink-0 rounded-full px-4 text-sm font-semibold ${
+                  selected === "original" ? "bg-ink text-white" : "bg-card ring-1 ring-black/10"
+                }`}
+              >
+                Original
+              </button>
+              {adaptations.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={selected === item.id}
+                  onClick={() => setSelected(item.id)}
+                  className={`h-10 shrink-0 rounded-full px-4 text-sm font-semibold ${
+                    selected === item.id ? "bg-herb text-white" : "bg-card ring-1 ring-black/10"
+                  }`}
+                >
+                  {item.adapted_title}
+                </button>
+              ))}
+            </div>
+
+            {active ? (
+              <AdaptedCookView adaptation={active} />
+            ) : (
+              <EditableRecipeCard
+                recipeId={recipe.id}
+                initial={recipe}
+                sourceUrl={recipe.source_url}
+                rawCaption={recipe.raw_caption}
+              />
+            )}
+
+            <div className="mt-4 mb-8 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setAdaptOpen(true)}
+                className="h-12 flex-1 rounded-2xl bg-herb font-semibold text-white"
+              >
+                Adapt this recipe
+              </button>
+              <button
+                type="button"
+                onClick={() => setCooking(true)}
+                className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
+              >
+                Finish cooking
+              </button>
+            </div>
+          </>
+        ) : null}
+      </div>
+
+      {recipe ? (
+        <AdaptDrawer
+          recipeId={recipe.id}
+          open={adaptOpen}
+          onClose={() => setAdaptOpen(false)}
+          onSaved={(saved) => {
+            setAdaptations((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);
+            setSelected(saved.id);
+          }}
+        />
+      ) : null}
+      <FinishCooking ingredientNames={ingredientNames} open={cooking} onClose={() => setCooking(false)} />
+    </Shell>
+  );
+}
+
+function AdaptedCookView({ adaptation }: { adaptation: SavedAdaptation }) {
+  const ingredients = adaptation.adapted_ingredients ?? [];
+  const steps = adaptation.adapted_steps ?? [];
+  return (
+    <article className="rounded-3xl bg-card p-4 ring-1 ring-black/5">
+      <p className="text-xs font-semibold uppercase tracking-wider text-herb">Saved version</p>
+      <h1 className="mt-1 font-serif text-4xl tracking-tight">{adaptation.adapted_title}</h1>
+      <p className="mt-2 text-sm text-muted">The original card is unchanged.</p>
+      <p className="mt-3 text-sm">{adaptation.diff_payload?.impact_summary}</p>
+      <h2 className="mt-5 text-sm font-semibold uppercase tracking-wider text-muted">Ingredients</h2>
+      <ul className="mt-2 space-y-1">
+        {ingredients.map((item: Ingredient) => (
+          <li key={`${item.name}-${item.quantity}`}>
+            {item.quantity ? `${item.quantity} ` : ""}
+            {item.unit ? `${item.unit} ` : ""}
+            {item.name}
+          </li>
+        ))}
+      </ul>
+      <h2 className="mt-5 text-sm font-semibold uppercase tracking-wider text-muted">Steps</h2>
+      <ol className="mt-2 space-y-3">
+        {steps.map((step: RecipeStep) => (
+          <li key={step.step_number}>
+            <span className="font-semibold">{step.step_number}. </span>
+            {step.instruction}
+          </li>
+        ))}
+      </ol>
+    </article>
+  );
+}

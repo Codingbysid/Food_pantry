@@ -1,0 +1,401 @@
+import os
+from datetime import datetime, timezone
+from typing import Optional
+
+from dotenv import load_dotenv
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from supabase import create_client
+
+from schemas import IngestUrlRequest, RecipeCreate
+from schemas_adapt import AdaptRecipeRequest, PostCookRequest, SaveAdaptationRequest
+from schemas_pantry import BulkConfirmRequest, PantryItemUpdate, StaplesSyncRequest
+from routes_shopping import router as shopping_router
+from services.adapter import adapt_recipe_with_pantry
+from services.extractor import extract_recipe_from_fallback, extract_recipe_from_reel
+from services.pantry_parser import parse_grocery_input
+from services.recommender import rank_recipes_for_tonight
+from routes_profile import router as profile_router
+
+load_dotenv(override=True)
+
+DEFAULT_CATEGORIES = ["High protein", "Quick dinners", "Indian", "Want to try"]
+
+app = FastAPI(title="Pantry API", version="0.1.0")
+
+app.include_router(profile_router, prefix="/api")
+app.include_router(shopping_router, prefix="/api")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def get_supabase():
+    url = os.environ.get("SUPABASE_URL")
+    key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_KEY")
+    if not url or not key:
+        raise HTTPException(
+            status_code=503,
+            detail="Supabase is not configured. Set SUPABASE_URL and SUPABASE_KEY in backend/.env.",
+        )
+    return create_client(url, key)
+
+
+def _categories_from_form(raw: Optional[str]) -> list[str]:
+    if not raw:
+        return DEFAULT_CATEGORIES
+    parsed = [part.strip() for part in raw.split(",") if part.strip()]
+    return parsed or DEFAULT_CATEGORIES
+
+
+@app.post("/api/recipes/ingest-url")
+def ingest_url(body: IngestUrlRequest):
+    categories = body.user_categories or DEFAULT_CATEGORIES
+    return extract_recipe_from_reel(body.url.strip(), categories, body.fallback_caption)
+
+
+@app.post("/api/recipes/ingest-fallback")
+async def ingest_fallback(
+    caption: Optional[str] = Form(None),
+    user_categories: Optional[str] = Form(None),
+    images: Optional[list[UploadFile]] = File(None),
+):
+    payloads: list[tuple[bytes, str]] = []
+    for image in images or []:
+        data = await image.read()
+        if not data:
+            continue
+        payloads.append((data, image.content_type or "image/jpeg"))
+
+    return extract_recipe_from_fallback(caption, payloads, _categories_from_form(user_categories))
+
+
+@app.post("/api/recipes")
+def create_recipe(body: RecipeCreate):
+    if not body.title.strip():
+        raise HTTPException(status_code=422, detail="A recipe title is required.")
+
+    supabase = get_supabase()
+    payload = body.model_dump()
+    payload["title"] = body.title.strip()
+    result = supabase.table("recipes").insert(payload).execute()
+    rows = result.data or []
+    if not rows:
+        raise HTTPException(status_code=502, detail="Supabase did not return the saved recipe.")
+    return rows[0]
+
+
+@app.get("/api/recipes")
+def list_recipes(tag: Optional[str] = Query(None)):
+    supabase = get_supabase()
+    query = supabase.table("recipes").select("*").order("created_at", desc=True)
+    if tag:
+        query = query.contains("tags", [tag])
+    result = query.execute()
+    return result.data or []
+
+
+@app.patch("/api/recipes/{recipe_id}")
+def update_recipe(recipe_id: str, body: RecipeCreate):
+    if not body.title.strip():
+        raise HTTPException(status_code=422, detail="A recipe title is required.")
+
+    supabase = get_supabase()
+    payload = body.model_dump()
+    payload["title"] = body.title.strip()
+    payload["updated_at"] = datetime.now(timezone.utc).isoformat()
+    result = supabase.table("recipes").update(payload).eq("id", recipe_id).execute()
+    rows = result.data or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="Recipe not found.")
+    return rows[0]
+
+
+@app.get("/api/recipes/{recipe_id}")
+def get_recipe(recipe_id: str):
+    supabase = get_supabase()
+    result = supabase.table("recipes").select("*").eq("id", recipe_id).limit(1).execute()
+    rows = result.data or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="Recipe not found.")
+    return rows[0]
+
+
+def _recipe_or_404(supabase, recipe_id: str) -> dict:
+    rows = supabase.table("recipes").select("*").eq("id", recipe_id).limit(1).execute().data or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="Recipe not found.")
+    return rows[0]
+
+
+@app.post("/api/recipes/{recipe_id}/adapt")
+def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest):
+    if not body.user_message.strip():
+        raise HTTPException(status_code=422, detail="Tell the recipe what to change.")
+    supabase = get_supabase()
+    recipe = _recipe_or_404(supabase, recipe_id)
+    pantry = supabase.table("pantry_items").select("*").execute().data or []
+    profiles = supabase.table("user_profile").select("*").limit(1).execute().data or []
+    profile = profiles[0] if profiles else {"dietary_rules": [], "allergies": [], "custom_categories": []}
+    try:
+        return adapt_recipe_with_pantry(recipe, pantry, profile, body.user_message.strip(), body.chat_history)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not adapt that recipe. Try again in a moment.",
+        ) from exc
+
+
+@app.get("/api/recipes/{recipe_id}/adaptations")
+def list_adaptations(recipe_id: str):
+    supabase = get_supabase()
+    _recipe_or_404(supabase, recipe_id)
+    result = (
+        supabase.table("recipe_adaptations")
+        .select("*")
+        .eq("parent_recipe_id", recipe_id)
+        .order("created_at", desc=True)
+        .execute()
+    )
+    return result.data or []
+
+
+@app.post("/api/recipes/{recipe_id}/adaptations")
+def save_adaptation(recipe_id: str, body: SaveAdaptationRequest):
+    if not body.adapted_title.strip():
+        raise HTTPException(status_code=422, detail="An adapted recipe needs a title.")
+    supabase = get_supabase()
+    _recipe_or_404(supabase, recipe_id)
+    payload = body.model_dump()
+    prompt = (body.prompt_context or body.adapted_title).strip()
+    row = {
+        "parent_recipe_id": recipe_id,
+        "adapted_title": body.adapted_title.strip(),
+        "prompt_context": prompt,
+        "servings": body.servings,
+        "prep_time_minutes": body.prep_time_minutes,
+        "diff_payload": {key: value for key, value in payload.items() if key != "prompt_context"},
+        "adapted_ingredients": payload["adapted_ingredients"],
+        "adapted_steps": payload["adapted_steps"],
+    }
+    result = supabase.table("recipe_adaptations").insert(row).execute()
+    saved = result.data or []
+    if not saved:
+        raise HTTPException(status_code=502, detail="The adapted version was not saved.")
+    return saved[0]
+
+
+@app.get("/api/recommendations/tonight")
+def tonight_recommendations(tag: Optional[str] = Query("All")):
+    supabase = get_supabase()
+    recipes = supabase.table("recipes").select("*").order("created_at", desc=True).execute().data or []
+    pantry = supabase.table("pantry_items").select("*").execute().data or []
+    return {
+        "tag": tag or "All",
+        "pantry_count": len(pantry),
+        "buckets": rank_recipes_for_tonight(recipes, pantry, tag),
+    }
+
+
+def _clean_name(value: str) -> str:
+    return " ".join(value.strip().split())
+
+
+def _pantry_row(item) -> dict:
+    expiry = (item.expiry_date or "").strip() or None
+    return {
+        "name": _clean_name(item.name),
+        "quantity_label": (item.quantity_label or "enough").strip() or "enough",
+        "storage": item.storage,
+        "brand_variant": (item.brand_variant or "").strip() or None,
+        "is_staple": item.is_staple,
+        "use_soon": item.use_soon,
+        "expiry_date": expiry,
+    }
+
+
+@app.post("/api/pantry/parse")
+async def parse_pantry(
+    text_input: Optional[str] = Form(None),
+    image: Optional[UploadFile] = File(None),
+):
+    image_bytes = None
+    mime = None
+    if image is not None:
+        image_bytes = await image.read()
+        mime = image.content_type or "image/jpeg"
+        if not image_bytes:
+            image_bytes = None
+            mime = None
+    try:
+        return parse_grocery_input(text_input, image_bytes, mime)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=502,
+            detail="Could not read that photo or list. Try a clearer picture or paste the items.",
+        ) from exc
+
+
+@app.post("/api/pantry/confirm")
+def confirm_groceries(body: BulkConfirmRequest):
+    rows = [item for item in body.items if _clean_name(item.name)]
+    if not rows:
+        raise HTTPException(status_code=422, detail="Add at least one item.")
+
+    supabase = get_supabase()
+    if body.destination == "pantry":
+        payload = [_pantry_row(item) for item in rows]
+        result = supabase.table("pantry_items").insert(payload).execute()
+    else:
+        payload = [
+            {"name": _clean_name(item.name), "quantity_label": (item.quantity_label or "").strip() or None}
+            for item in rows
+        ]
+        result = supabase.table("shopping_list").insert(payload).execute()
+    return {"destination": body.destination, "items": result.data or []}
+
+
+@app.get("/api/pantry")
+def list_pantry(
+    storage: Optional[str] = Query(None),
+    use_soon: Optional[bool] = Query(None),
+):
+    if storage and storage not in {"fridge", "freezer", "pantry"}:
+        raise HTTPException(status_code=422, detail="Storage must be fridge, freezer, or pantry.")
+    supabase = get_supabase()
+    query = supabase.table("pantry_items").select("*").order("name")
+    if storage:
+        query = query.eq("storage", storage)
+    if use_soon is not None:
+        query = query.eq("use_soon", use_soon)
+    result = query.execute()
+    return result.data or []
+
+
+@app.post("/api/pantry/staples/sync")
+def sync_staples(body: StaplesSyncRequest):
+    wanted = []
+    seen = set()
+    for name in body.names:
+        clean = _clean_name(name)
+        key = clean.lower()
+        if not clean or key in seen:
+            continue
+        seen.add(key)
+        wanted.append(clean)
+
+    supabase = get_supabase()
+    existing = supabase.table("pantry_items").select("*").execute().data or []
+    by_name = {}
+    for row in existing:
+        by_name.setdefault(row["name"].strip().lower(), row)
+
+    saved = []
+    for name in wanted:
+        current = by_name.get(name.lower())
+        if current:
+            if not current.get("is_staple"):
+                updated = (
+                    supabase.table("pantry_items")
+                    .update({"is_staple": True, "updated_at": datetime.now(timezone.utc).isoformat()})
+                    .eq("id", current["id"])
+                    .execute()
+                )
+                saved.extend(updated.data or [])
+            else:
+                saved.append(current)
+            continue
+        created = (
+            supabase.table("pantry_items")
+            .insert(
+                {
+                    "name": name,
+                    "quantity_label": "enough",
+                    "storage": "pantry",
+                    "is_staple": True,
+                    "use_soon": False,
+                }
+            )
+            .execute()
+        )
+        saved.extend(created.data or [])
+
+    for row in existing:
+        if row.get("is_staple") and row["name"].strip().lower() not in seen:
+            supabase.table("pantry_items").delete().eq("id", row["id"]).execute()
+
+    return {"items": saved}
+
+
+@app.patch("/api/pantry/{item_id}")
+def update_pantry_item(item_id: str, body: PantryItemUpdate):
+    changes = body.model_dump(exclude_unset=True)
+    if not changes:
+        raise HTTPException(status_code=422, detail="No pantry changes were sent.")
+    if "name" in changes:
+        changes["name"] = _clean_name(changes["name"] or "")
+        if not changes["name"]:
+            raise HTTPException(status_code=422, detail="An item needs a name.")
+    if "expiry_date" in changes and not (changes["expiry_date"] or "").strip():
+        changes["expiry_date"] = None
+    changes["updated_at"] = datetime.now(timezone.utc).isoformat()
+
+    supabase = get_supabase()
+    result = supabase.table("pantry_items").update(changes).eq("id", item_id).execute()
+    rows = result.data or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="Pantry item not found.")
+    return rows[0]
+
+
+@app.delete("/api/pantry/{item_id}")
+def delete_pantry_item(item_id: str):
+    supabase = get_supabase()
+    result = supabase.table("pantry_items").delete().eq("id", item_id).execute()
+    rows = result.data or []
+    if not rows:
+        raise HTTPException(status_code=404, detail="Pantry item not found.")
+    return {"deleted": rows[0]["id"]}
+
+
+@app.post("/api/pantry/post-cook-update")
+def post_cook_update(body: PostCookRequest):
+    if not body.updates:
+        raise HTTPException(status_code=422, detail="Choose what happened to at least one ingredient.")
+    supabase = get_supabase()
+    updated = []
+    removed = []
+    missing = []
+    for change in body.updates:
+        if change.new_status == "out":
+            result = supabase.table("pantry_items").delete().eq("id", change.pantry_item_id).execute()
+            rows = result.data or []
+            if rows:
+                removed.append(rows[0]["id"])
+            else:
+                missing.append(change.pantry_item_id)
+            continue
+        result = (
+            supabase.table("pantry_items")
+            .update(
+                {
+                    "quantity_label": change.new_status,
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+            .eq("id", change.pantry_item_id)
+            .execute()
+        )
+        rows = result.data or []
+        if rows:
+            updated.append(rows[0])
+        else:
+            missing.append(change.pantry_item_id)
+    return {"updated": updated, "removed": removed, "missing": missing}

@@ -1,0 +1,8 @@
+fastapi
+uvicorn[standard]
+yt-dlp
+google-genai
+supabase
+pydantic
+python-multipart
+python-dotenv

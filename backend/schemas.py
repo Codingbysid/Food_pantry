@@ -1,0 +1,62 @@
+from typing import Literal, Optional
+
+from pydantic import BaseModel, Field, model_validator
+
+
+class Ingredient(BaseModel):
+    name: str
+    quantity: Optional[str] = Field(None, description="Exact amount if stated, else null")
+    unit: Optional[str] = None
+    role: Literal["core", "flexible", "garnish"] = Field(
+        ..., description="core=dish fails without it, flexible=easily swapped, garnish=optional finish"
+    )
+
+
+class RecipeStep(BaseModel):
+    step_number: int
+    instruction: str
+    timing_minutes: Optional[int] = None
+
+
+class ExtractedRecipe(BaseModel):
+    title: str
+    creator_handle: Optional[str] = None
+    prep_time_minutes: Optional[int] = None
+    servings: Optional[int] = None
+    ingredients: list[Ingredient]
+    steps: list[RecipeStep]
+    tags: list[str] = Field(default_factory=list, description="Map to user categories where relevant")
+    extraction_status: Literal["complete", "needs_review"]
+    missing_fields: list[str] = Field(
+        default_factory=list,
+        description="List any missing quantities, cooking temps, or unclear steps. Never guess.",
+    )
+
+
+class IngestUrlRequest(BaseModel):
+    url: str
+    user_categories: list[str] = ["High protein", "Quick dinners", "Indian", "Want to try"]
+    fallback_caption: Optional[str] = None
+
+
+class RecipeCreate(BaseModel):
+    source_url: Optional[str] = None
+    creator_handle: Optional[str] = None
+    title: str
+    prep_time_minutes: Optional[int] = None
+    servings: Optional[int] = None
+    ingredients: list[Ingredient] = Field(default_factory=list)
+    steps: list[RecipeStep] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+    extraction_status: Literal["complete", "needs_review"] = "needs_review"
+    missing_fields: list[str] = Field(default_factory=list)
+    raw_caption: Optional[str] = None
+
+    @model_validator(mode="after")
+    def align_status_with_gaps(self):
+        # A card still missing creator details stays in review. Filled cards are complete.
+        if self.missing_fields:
+            self.extraction_status = "needs_review"
+        else:
+            self.extraction_status = "complete"
+        return self

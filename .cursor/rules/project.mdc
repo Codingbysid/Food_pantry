@@ -1,0 +1,20 @@
+---
+description: Core architecture, stack, and product guardrails for the Recipe Adaptation PWA
+alwaysApply: true
+---
+
+# Project Context
+We are building a mobile-first PWA that extracts Instagram recipes into editable cards and adapts them to a user's pantry using role-based substitutions. Always reference `@PRD.md` for feature scope.
+
+# Tech Stack & Conventions
+- **Frontend (`/frontend`):** Next.js (App Router), TypeScript, Tailwind CSS. Mobile-first responsive design. Use clean, minimal UI components with high readability in a kitchen setting.
+- **Backend (`/backend`):** Python 3.11+, FastAPI, Pydantic v2, `yt-dlp`, `supabase-py`, and the official `google-genai` SDK (`from google import genai`, `client = genai.Client()`). Do NOT use the deprecated `google-generativeai` library.
+- **Default AI Model:** Use `gemini-3.8-flash` for multimodal video/image/text extraction and structured JSON outputs.
+- **Database:** Supabase Postgres. All tables use UUID primary keys and `created_at` timestamps.
+
+# Strict Engineering & Product Rules
+1. **No Invented Recipe Steps:** Never invent ingredients or steps the creator did not show. Copy stated amounts exactly. When servings, total time, or a quantity is missing or only vague (splash, pinch, to taste), fill a practical estimate and add an `Estimated:` note to `missing_fields`. Leave a field null only when a guess would change the dish, such as an unstated oven temperature.
+2. **Structured Outputs Only:** Always use Pydantic schemas (`response_schema`) with Gemini for recipe extraction, pantry parsing, and recipe diffs.
+3. **Clean Error Handling for `yt-dlp`:** Instagram frequently blocks datacenter IPs. Always wrap `yt-dlp` calls in try/except and return a structured `needs_fallback: true` response so the frontend smoothly prompts for caption paste or screenshot upload.
+4. **Temp File Cleanup:** Always delete downloaded `.mp4` video files and uploaded Gemini File API references in a `finally` block after extraction.
+5. **Keep Sprints Isolated:** Sprints 1–4 are in scope: recipe cards, pantry and shopping, adaptation chat with diffs, and tonight recommendations. Do not build a later sprint unless explicitly asked.

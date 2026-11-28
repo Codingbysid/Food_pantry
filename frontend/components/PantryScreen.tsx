@@ -1,0 +1,564 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+import {
+  confirmGroceries,
+  deletePantryItem,
+  listPantry,
+  parseGroceries,
+  syncStaples,
+  updatePantryItem,
+} from "@/lib/api";
+import type { GroceryDestination, PantryDraft, PantryItem, StoragePlace } from "@/lib/pantry";
+import { STORAGE_OPTIONS } from "@/lib/pantry";
+import { STAPLES } from "@/lib/staples";
+import { Shell } from "./Shell";
+
+type Tab = "all" | "use_soon" | StoragePlace;
+
+const TABS: { id: Tab; label: string }[] = [
+  { id: "all", label: "All" },
+  { id: "use_soon", label: "Use soon" },
+  { id: "fridge", label: "Fridge" },
+  { id: "freezer", label: "Freezer" },
+  { id: "pantry", label: "Pantry" },
+];
+
+function blankDraft(): PantryDraft {
+  return {
+    name: "",
+    quantity_label: "enough",
+    storage: "pantry",
+    brand_variant: null,
+    is_staple: false,
+    use_soon: false,
+    expiry_date: null,
+  };
+}
+
+function fromParsed(item: {
+  name: string;
+  quantity_label: string | null;
+  storage: StoragePlace;
+  brand_variant: string | null;
+  use_soon: boolean;
+}): PantryDraft {
+  return {
+    name: item.name,
+    quantity_label: item.quantity_label || "enough",
+    storage: item.storage,
+    brand_variant: item.brand_variant,
+    is_staple: false,
+    use_soon: item.use_soon,
+    expiry_date: null,
+  };
+}
+
+function tabFromLocation(): Tab | null {
+  if (typeof window === "undefined") return null;
+  const value = new URLSearchParams(window.location.search).get("tab");
+  if (value === "all" || value === "use_soon" || value === "fridge" || value === "freezer" || value === "pantry") {
+    return value;
+  }
+  return null;
+}
+
+export function PantryScreen() {
+  const [tab, setTab] = useState<Tab>("all");
+  const [items, setItems] = useState<PantryItem[] | null>(null);
+  const [staplesOnHand, setStaplesOnHand] = useState<string[]>([]);
+  const [error, setError] = useState("");
+  const [text, setText] = useState("");
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [parsing, setParsing] = useState(false);
+  const [drafts, setDrafts] = useState<PantryDraft[] | null>(null);
+  const [destination, setDestination] = useState<GroceryDestination>("pantry");
+  const [confirming, setConfirming] = useState(false);
+  const [staplesOpen, setStaplesOpen] = useState(false);
+  const [savingStaples, setSavingStaples] = useState(false);
+
+  async function load(nextTab = tab) {
+    const rows = await listPantry(
+      nextTab === "use_soon" ? { useSoon: true } : nextTab === "all" ? undefined : { storage: nextTab },
+    );
+    setItems(rows);
+    if (nextTab === "all") {
+      const owned = new Set(rows.filter((row) => row.is_staple).map((row) => row.name.toLowerCase()));
+      setStaplesOnHand(STAPLES.filter((name) => owned.has(name.toLowerCase())));
+    }
+    setError("");
+  }
+
+  useEffect(() => {
+    const requested = tabFromLocation();
+    if (!requested) return;
+    const timer = window.setTimeout(() => setTab(requested), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const filter = tab === "use_soon" ? { useSoon: true as const } : tab === "all" ? undefined : { storage: tab };
+    listPantry(filter)
+      .then((rows) => {
+        if (cancelled) return;
+        setItems(rows);
+        if (tab === "all") {
+          const owned = new Set(rows.filter((row) => row.is_staple).map((row) => row.name.toLowerCase()));
+          setStaplesOnHand(STAPLES.filter((name) => owned.has(name.toLowerCase())));
+        }
+        setError("");
+      })
+      .catch((err: Error) => {
+        if (!cancelled) {
+          setItems([]);
+          setError(err.message);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab]);
+
+  async function onParse(event: FormEvent) {
+    event.preventDefault();
+    if (!text.trim() && !photo) {
+      setError("Paste a list or add a photo.");
+      return;
+    }
+    setParsing(true);
+    setError("");
+    try {
+      const parsed = await parseGroceries(text, photo);
+      setDrafts(parsed.items.map(fromParsed));
+      setDestination(parsed.suggested_destination);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not read that.");
+    } finally {
+      setParsing(false);
+    }
+  }
+
+  async function onConfirm() {
+    const ready = (drafts ?? []).filter((item) => item.name.trim());
+    if (ready.length === 0) {
+      setError("Keep at least one named item.");
+      return;
+    }
+    setConfirming(true);
+    setError("");
+    try {
+      await confirmGroceries(destination, ready);
+      setDrafts(null);
+      setText("");
+      setPhoto(null);
+      await load("all");
+      setTab("all");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save those items.");
+    } finally {
+      setConfirming(false);
+    }
+  }
+
+  async function patchItem(item: PantryItem, changes: Partial<PantryDraft>) {
+    setItems((current) => current?.map((row) => (row.id === item.id ? { ...row, ...changes } : row)) ?? current);
+    try {
+      await updatePantryItem(item.id, changes);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not update that item.");
+      await load().catch(() => undefined);
+    }
+  }
+
+  async function removeItem(item: PantryItem) {
+    setItems((current) => current?.filter((row) => row.id !== item.id) ?? current);
+    try {
+      await deletePantryItem(item.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove that item.");
+      await load().catch(() => undefined);
+    }
+  }
+
+  async function toggleStaple(name: string) {
+    const next = staplesOnHand.some((item) => item.toLowerCase() === name.toLowerCase())
+      ? staplesOnHand.filter((item) => item.toLowerCase() !== name.toLowerCase())
+      : [...staplesOnHand, name];
+    setStaplesOnHand(next);
+    setSavingStaples(true);
+    try {
+      await syncStaples(next);
+      if (tab === "all") await load("all");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not save staples.");
+      await load("all").catch(() => undefined);
+    } finally {
+      setSavingStaples(false);
+    }
+  }
+
+  return (
+    <Shell>
+      <header className="mb-5 flex items-end justify-between gap-3">
+        <div>
+          <h1 className="font-serif text-4xl tracking-tight">Pantry</h1>
+          <p className="mt-2 text-muted">What you have, kept light enough to update while cooking.</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => setStaplesOpen(true)}
+          className="h-11 shrink-0 rounded-2xl bg-card px-3 text-sm font-semibold ring-1 ring-black/10"
+        >
+          Staples
+        </button>
+      </header>
+
+      <form onSubmit={onParse} className="rounded-3xl bg-card p-3 ring-1 ring-black/5">
+        <label htmlFor="quick-add" className="px-1 text-sm font-semibold text-muted">
+          Quick add
+        </label>
+        <textarea
+          id="quick-add"
+          value={text}
+          onChange={(event) => setText(event.target.value)}
+          rows={2}
+          placeholder="Paste a list or type items"
+          className="mt-2 w-full rounded-2xl bg-[#f6f1e8] px-3 py-2.5 text-base outline-none ring-1 ring-transparent focus:ring-herb"
+        />
+        <div className="mt-2 flex gap-2">
+          <label className="flex h-12 flex-1 cursor-pointer items-center justify-center rounded-2xl bg-[#f6f1e8] px-3 text-sm font-semibold">
+            {photo ? photo.name : "Photo"}
+            <input
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="sr-only"
+              onChange={(event) => setPhoto(event.target.files?.[0] ?? null)}
+            />
+          </label>
+          <button
+            type="submit"
+            disabled={parsing}
+            className="h-12 flex-1 rounded-2xl bg-herb font-semibold text-white disabled:opacity-60"
+          >
+            {parsing ? "Reading…" : "Review"}
+          </button>
+        </div>
+      </form>
+
+      {error ? (
+        <p role="alert" className="mt-3 text-sm text-[#9a3412]">
+          {error}
+        </p>
+      ) : null}
+
+      <div className="-mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
+        {TABS.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            aria-pressed={tab === item.id}
+            onClick={() => {
+              setItems(null);
+              setTab(item.id);
+            }}
+            className={`h-10 shrink-0 rounded-full px-4 text-sm font-semibold ${
+              tab === item.id ? "bg-herb text-white" : "bg-card text-ink ring-1 ring-black/10"
+            }`}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+
+      {items === null && !error ? <p className="mt-6 text-muted">Loading the pantry…</p> : null}
+      {items && items.length === 0 ? (
+        <p className="mt-6 text-muted">Nothing in this view yet.</p>
+      ) : null}
+
+      <ul className="mt-4 space-y-2">
+        {items?.map((item) => {
+          const amount = (item.quantity_label || "enough").toLowerCase();
+          return (
+            <li key={item.id} className="rounded-3xl bg-card px-4 py-3 ring-1 ring-black/5">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-lg font-semibold leading-tight">{item.name}</p>
+                  <p className="text-sm capitalize text-muted">
+                    {item.storage}
+                    {item.brand_variant ? ` · ${item.brand_variant}` : ""}
+                    {item.is_staple ? " · staple" : ""}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => removeItem(item)}
+                  className="text-sm font-semibold text-[#9a3412]"
+                >
+                  Remove
+                </button>
+              </div>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {amount !== "enough" && amount !== "low" ? (
+                  <span className="inline-flex h-10 items-center rounded-full bg-[#efeae2] px-3 text-sm font-semibold">
+                    {item.quantity_label}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  aria-pressed={amount === "enough"}
+                  onClick={() => patchItem(item, { quantity_label: "enough" })}
+                  className={`h-10 rounded-full px-3 text-sm font-semibold ${
+                    amount === "enough" ? "bg-herb text-white" : "bg-[#efeae2]"
+                  }`}
+                >
+                  Enough
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={amount === "low"}
+                  onClick={() => patchItem(item, { quantity_label: "low" })}
+                  className={`h-10 rounded-full px-3 text-sm font-semibold ${
+                    amount === "low" ? "bg-[#9a3412] text-white" : "bg-[#efeae2]"
+                  }`}
+                >
+                  Low
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={item.use_soon}
+                  onClick={() => patchItem(item, { use_soon: !item.use_soon })}
+                  className={`h-10 rounded-full px-3 text-sm font-semibold ${
+                    item.use_soon ? "bg-banner text-banner-ink" : "bg-[#efeae2]"
+                  }`}
+                >
+                  Use soon
+                </button>
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+
+      {drafts ? (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/40 p-0 sm:items-center sm:p-6">
+          <div
+            role="dialog"
+            aria-labelledby="confirm-title"
+            className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-paper px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-4 sm:rounded-3xl"
+          >
+            <h2 id="confirm-title" className="font-serif text-3xl">
+              Check these items
+            </h2>
+            <div className="mt-3 grid grid-cols-2 gap-2" role="radiogroup" aria-label="Where to save">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={destination === "pantry"}
+                onClick={() => setDestination("pantry")}
+                className={`min-h-12 rounded-2xl px-2 text-sm font-semibold ${
+                  destination === "pantry" ? "bg-herb text-white" : "bg-card ring-1 ring-black/10"
+                }`}
+              >
+                Add to Pantry (I have these)
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={destination === "shopping_list"}
+                onClick={() => setDestination("shopping_list")}
+                className={`min-h-12 rounded-2xl px-2 text-sm font-semibold ${
+                  destination === "shopping_list" ? "bg-herb text-white" : "bg-card ring-1 ring-black/10"
+                }`}
+              >
+                Add to Shopping List (Plan to buy)
+              </button>
+            </div>
+            <ul className="mt-4 space-y-3">
+              {drafts.map((item, index) => (
+                <li key={`${item.name}-${index}`} className="rounded-3xl bg-card p-3 ring-1 ring-black/5">
+                  <div className="flex gap-2">
+                    <input
+                      aria-label={`Item ${index + 1} name`}
+                      value={item.name}
+                      onChange={(event) =>
+                        setDrafts((current) =>
+                          current?.map((row, rowIndex) =>
+                            rowIndex === index ? { ...row, name: event.target.value } : row,
+                          ) ?? current,
+                        )
+                      }
+                      className="h-11 min-w-0 flex-1 rounded-xl bg-[#f6f1e8] px-3 text-base"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setDrafts((current) => current?.filter((_, rowIndex) => rowIndex !== index) ?? current)}
+                      className="text-sm font-semibold text-[#9a3412]"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    {["enough", "low"].map((label) => (
+                      <button
+                        key={label}
+                        type="button"
+                        aria-pressed={(item.quantity_label || "enough").toLowerCase() === label}
+                        onClick={() =>
+                          setDrafts((current) =>
+                            current?.map((row, rowIndex) =>
+                              rowIndex === index ? { ...row, quantity_label: label } : row,
+                            ) ?? current,
+                          )
+                        }
+                        className={`h-9 rounded-full px-3 text-sm font-semibold capitalize ${
+                          (item.quantity_label || "enough").toLowerCase() === label ? "bg-herb text-white" : "bg-[#efeae2]"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <input
+                      aria-label={`Custom amount for ${item.name || "item"}`}
+                      value={
+                        ["enough", "low"].includes((item.quantity_label || "").toLowerCase())
+                          ? ""
+                          : item.quantity_label || ""
+                      }
+                      placeholder="Custom amount"
+                      onChange={(event) =>
+                        setDrafts((current) =>
+                          current?.map((row, rowIndex) =>
+                            rowIndex === index ? { ...row, quantity_label: event.target.value || "enough" } : row,
+                          ) ?? current,
+                        )
+                      }
+                      className="h-9 min-w-28 flex-1 rounded-full bg-[#efeae2] px-3 text-sm"
+                    />
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <select
+                      aria-label={`Storage for ${item.name || "item"}`}
+                      value={item.storage}
+                      onChange={(event) =>
+                        setDrafts((current) =>
+                          current?.map((row, rowIndex) =>
+                            rowIndex === index ? { ...row, storage: event.target.value as StoragePlace } : row,
+                          ) ?? current,
+                        )
+                      }
+                      className="h-10 rounded-xl bg-[#f6f1e8] px-2 text-sm capitalize"
+                    >
+                      {STORAGE_OPTIONS.map((place) => (
+                        <option key={place} value={place}>
+                          {place}
+                        </option>
+                      ))}
+                    </select>
+                    <label className="flex h-10 items-center gap-2 text-sm font-semibold">
+                      <input
+                        type="checkbox"
+                        checked={item.use_soon}
+                        onChange={(event) =>
+                          setDrafts((current) =>
+                            current?.map((row, rowIndex) =>
+                              rowIndex === index ? { ...row, use_soon: event.target.checked } : row,
+                            ) ?? current,
+                          )
+                        }
+                        className="h-4 w-4 accent-[#0f6e56]"
+                      />
+                      Use soon
+                    </label>
+                    <input
+                      aria-label={`Variant for ${item.name || "item"}`}
+                      value={item.brand_variant ?? ""}
+                      placeholder="Variant, if it matters"
+                      onChange={(event) =>
+                        setDrafts((current) =>
+                          current?.map((row, rowIndex) =>
+                            rowIndex === index ? { ...row, brand_variant: event.target.value || null } : row,
+                          ) ?? current,
+                        )
+                      }
+                      className="h-10 min-w-36 flex-1 rounded-xl bg-[#f6f1e8] px-3 text-sm"
+                    />
+                  </div>
+                </li>
+              ))}
+            </ul>
+            <button
+              type="button"
+              onClick={() => setDrafts((current) => [...(current ?? []), blankDraft()])}
+              className="mt-3 h-11 w-full rounded-2xl border border-dashed border-[#d9d0c3] text-sm font-semibold"
+            >
+              Add another
+            </button>
+            <div className="mt-4 flex gap-2">
+              <button
+                type="button"
+                onClick={() => setDrafts(null)}
+                className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={onConfirm}
+                disabled={confirming}
+                className="h-12 flex-[2] rounded-2xl bg-herb font-semibold text-white disabled:opacity-60"
+              >
+                {confirming ? "Saving…" : destination === "pantry" ? "Save to pantry" : "Save to shopping list"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {staplesOpen ? (
+        <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/40 sm:items-center sm:p-6">
+          <div
+            role="dialog"
+            aria-labelledby="staples-title"
+            className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-paper px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-4 sm:rounded-3xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="staples-title" className="font-serif text-3xl">
+                  Staples
+                </h2>
+                <p className="mt-1 text-sm text-muted">
+                  {savingStaples ? "Saving…" : "Turn on what you keep around. It saves immediately."}
+                </p>
+              </div>
+              <button type="button" onClick={() => setStaplesOpen(false)} className="h-10 px-2 font-semibold">
+                Done
+              </button>
+            </div>
+            <ul className="mt-4 space-y-2">
+              {STAPLES.map((name) => {
+                const on = staplesOnHand.some((item) => item.toLowerCase() === name.toLowerCase());
+                return (
+                  <li key={name}>
+                    <button
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => toggleStaple(name)}
+                      className={`flex h-12 w-full items-center justify-between rounded-2xl px-4 text-left font-semibold ${
+                        on ? "bg-herb text-white" : "bg-card ring-1 ring-black/10"
+                      }`}
+                    >
+                      {name}
+                      <span className="text-sm">{on ? "On" : "Off"}</span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        </div>
+      ) : null}
+    </Shell>
+  );
+}

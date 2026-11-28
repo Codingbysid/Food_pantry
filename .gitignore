@@ -1,0 +1,13 @@
+node_modules/
+.next/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.local
+*.mp4
+cookies.txt
+*.b64
+.DS_Store
+.pytest_cache/

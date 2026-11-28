@@ -1,0 +1,221 @@
+import type { AdaptationDiff, ChatMessage, SavedAdaptation, TonightBuckets } from "./adapt";
+import { CATEGORIES } from "./categories";
+import type { UserProfile } from "./profile";
+import type {
+  GroceryDestination,
+  PantryDraft,
+  PantryItem,
+  ParsedGroceryResponse,
+  ShoppingItem,
+  StoragePlace,
+} from "./pantry";
+import type { IngestResponse, RecipeDraft, SavedRecipe } from "./types";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+
+function apiUrl(path: string) {
+  return `${API_URL}${path}`;
+}
+
+async function errorMessage(response: Response) {
+  try {
+    const body = await response.json();
+    if (typeof body.detail === "string") return body.detail;
+    if (Array.isArray(body.detail)) {
+      return body.detail
+        .map((item: { msg?: string }) => item.msg)
+        .filter(Boolean)
+        .join(" ");
+    }
+    if (typeof body.message === "string") return body.message;
+  } catch {
+    // Response body was not JSON.
+  }
+  return `Request failed (${response.status}).`;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(apiUrl(path), init);
+  } catch {
+    throw new Error("The recipe API isn't reachable. Start the backend on port 8000.");
+  }
+  if (!response.ok) throw new Error(await errorMessage(response));
+  return response.json() as Promise<T>;
+}
+
+const inflightIngest = new Map<string, Promise<IngestResponse>>();
+
+export function ingestUrl(url: string, categories: string[] = [...CATEGORIES]) {
+  const key = `${url}::${categories.join("|")}`;
+  const existing = inflightIngest.get(key);
+  if (existing) return existing;
+
+  const pending = request<IngestResponse>("/api/recipes/ingest-url", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ url, user_categories: categories }),
+  }).finally(() => {
+    inflightIngest.delete(key);
+  });
+
+  inflightIngest.set(key, pending);
+  return pending;
+}
+
+export function ingestFallback(caption: string, images: File[], categories: string[] = [...CATEGORIES]) {
+  const form = new FormData();
+  form.set("caption", caption);
+  form.set("user_categories", categories.join(","));
+  images.forEach((image) => form.append("images", image));
+  return request<IngestResponse>("/api/recipes/ingest-fallback", {
+    method: "POST",
+    body: form,
+  });
+}
+
+export function listRecipes(tag?: string) {
+  const path = tag ? `/api/recipes?tag=${encodeURIComponent(tag)}` : "/api/recipes";
+  return request<SavedRecipe[]>(path);
+}
+
+export function getRecipe(id: string) {
+  return request<SavedRecipe>(`/api/recipes/${id}`);
+}
+
+export function saveRecipe(recipe: RecipeDraft) {
+  return request<SavedRecipe>("/api/recipes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(recipe),
+  });
+}
+
+export function updateRecipe(id: string, recipe: RecipeDraft) {
+  return request<SavedRecipe>(`/api/recipes/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(recipe),
+  });
+}
+
+export function parseGroceries(text: string, image?: File | null) {
+  const form = new FormData();
+  form.set("text_input", text);
+  if (image) form.append("image", image);
+  return request<ParsedGroceryResponse>("/api/pantry/parse", { method: "POST", body: form });
+}
+
+export function confirmGroceries(destination: GroceryDestination, items: PantryDraft[]) {
+  return request<{ destination: GroceryDestination; items: PantryItem[] | ShoppingItem[] }>(
+    "/api/pantry/confirm",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ destination, items }),
+    },
+  );
+}
+
+export function listPantry(filter?: { storage?: StoragePlace; useSoon?: boolean }) {
+  const params = new URLSearchParams();
+  if (filter?.storage) params.set("storage", filter.storage);
+  if (filter?.useSoon) params.set("use_soon", "true");
+  const query = params.toString();
+  return request<PantryItem[]>(query ? `/api/pantry?${query}` : "/api/pantry");
+}
+
+export function updatePantryItem(id: string, changes: Partial<PantryDraft>) {
+  return request<PantryItem>(`/api/pantry/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+}
+
+export function deletePantryItem(id: string) {
+  return request<{ deleted: string }>(`/api/pantry/${id}`, { method: "DELETE" });
+}
+
+export function syncStaples(names: string[]) {
+  return request<{ items: PantryItem[] }>("/api/pantry/staples/sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ names }),
+  });
+}
+
+export function listShopping() {
+  return request<ShoppingItem[]>("/api/shopping-list");
+}
+
+export function updateShoppingItem(id: string, changes: { checked?: boolean }) {
+  return request<ShoppingItem>(`/api/shopping-list/${id}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+}
+
+export function moveCheckedToPantry(itemIds: string[], storage: StoragePlace) {
+  return request<{
+    moved_count: number;
+    inserted_count: number;
+    updated_count: number;
+    storage: StoragePlace;
+    moved_item_ids: string[];
+    pantry_items: PantryItem[];
+  }>("/api/shopping-list/move-to-pantry", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ item_ids: itemIds, storage }),
+  });
+}
+
+export function adaptRecipe(id: string, userMessage: string, chatHistory: ChatMessage[]) {
+  return request<AdaptationDiff>(`/api/recipes/${id}/adapt`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_message: userMessage, chat_history: chatHistory }),
+  });
+}
+
+export function listAdaptations(id: string) {
+  return request<SavedAdaptation[]>(`/api/recipes/${id}/adaptations`);
+}
+
+export function saveAdaptation(id: string, diff: AdaptationDiff, promptContext: string) {
+  return request<SavedAdaptation>(`/api/recipes/${id}/adaptations`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...diff, prompt_context: promptContext }),
+  });
+}
+
+export function postCookUpdate(updates: { pantry_item_id: string; new_status: "low" | "out" | "enough" }[]) {
+  return request<{ updated: PantryItem[]; removed: string[]; missing: string[] }>("/api/pantry/post-cook-update", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ updates }),
+  });
+}
+
+export function getProfile() {
+  return request<UserProfile>("/api/profile");
+}
+
+export function saveProfile(profile: Pick<UserProfile, "dietary_rules" | "allergies" | "custom_categories">) {
+  return request<UserProfile>("/api/profile", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(profile),
+  });
+}
+
+export function tonightRecommendations(tag = "All") {
+  const params = new URLSearchParams({ tag });
+  return request<{ tag: string; pantry_count: number; buckets: TonightBuckets }>(
+    `/api/recommendations/tonight?${params.toString()}`,
+  );
+}

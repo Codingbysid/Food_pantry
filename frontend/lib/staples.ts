@@ -1,0 +1,17 @@
+export const STAPLES = [
+  "Cooking oil",
+  "Olive oil",
+  "Ghee/Butter",
+  "Salt",
+  "Black pepper",
+  "Red chili powder",
+  "Turmeric",
+  "Cumin",
+  "Garam masala",
+  "Soy sauce",
+  "Garlic",
+  "Ginger",
+  "Onion",
+  "Rice",
+  "Flour",
+] as const;

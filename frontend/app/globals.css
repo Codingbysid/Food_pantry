@@ -1,0 +1,47 @@
+@import "tailwindcss";
+
+:root {
+  --paper: #f6f1e8;
+  --ink: #1c1915;
+  --muted: #5e574e;
+  --card: #fffdf9;
+  --herb: #0f6e56;
+  --line: #e6dfd4;
+  --banner: #fbf3d5;
+  --banner-ink: #6b4300;
+}
+
+@theme inline {
+  --font-sans: var(--font-source);
+  --font-serif: var(--font-newsreader);
+  --color-paper: var(--paper);
+  --color-ink: var(--ink);
+  --color-muted: var(--muted);
+  --color-card: var(--card);
+  --color-herb: var(--herb);
+  --color-line: var(--line);
+  --color-banner: var(--banner);
+  --color-banner-ink: var(--banner-ink);
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-source), "Source Sans 3", sans-serif;
+}
+
+@layer base {
+  input,
+  textarea,
+  button,
+  select {
+    font: inherit;
+  }
+}
+
+button,
+a,
+input,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
