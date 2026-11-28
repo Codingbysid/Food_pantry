@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { cookConfirm, cookPreview, cookUndo } from "@/lib/api";
 import type { MealPlanResult } from "@/lib/pantry";
+import { calculateRemaining } from "@/lib/quantity";
 
 type Props = {
   recipeId?: string;
@@ -185,6 +186,9 @@ export function CookSheet({
                 const state = linesState[idx];
                 if (!state) return null;
                 const isExact = line.tracking_mode === "exact";
+                const remainingInfo = isExact
+                  ? calculateRemaining(line.available_quantity, line.available_unit, state.usage_quantity, state.usage_unit)
+                  : null;
 
                 return (
                   <li
@@ -199,7 +203,14 @@ export function CookSheet({
                         <div className="text-xs text-muted">
                           {line.pantry_item_id ? (
                             <span>
-                              Available: {line.available_quantity ? `${line.available_quantity} ${line.available_unit}` : (line.stock_status || "Enough")}
+                              Available:{" "}
+                              <strong className="text-ink font-semibold">
+                                {line.available_quantity
+                                  ? `${line.available_quantity} ${line.available_unit || ""}`.trim()
+                                  : line.stock_status
+                                  ? line.stock_status.charAt(0).toUpperCase() + line.stock_status.slice(1)
+                                  : "Enough"}
+                              </strong>
                             </span>
                           ) : (
                             <span className="text-[#9a3412]">Not in pantry</span>
@@ -228,21 +239,38 @@ export function CookSheet({
                     {!state.skip && line.pantry_item_id ? (
                       <div className="mt-2 pt-2 border-t border-black/5">
                         {isExact ? (
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-medium text-muted">Usage:</span>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={state.usage_quantity}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setLinesState((prev) =>
-                                  prev.map((s, i) => (i === idx ? { ...s, usage_quantity: val } : s))
-                                );
-                              }}
-                              className="h-9 w-24 rounded-xl bg-[#f6f1e8] px-2 text-sm font-medium outline-none"
-                            />
-                            <span className="text-xs font-semibold">{state.usage_unit}</span>
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-medium text-muted">Usage:</span>
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                value={state.usage_quantity}
+                                onChange={(e) => {
+                                  const val = e.target.value;
+                                  setLinesState((prev) =>
+                                    prev.map((s, i) => (i === idx ? { ...s, usage_quantity: val } : s))
+                                  );
+                                }}
+                                className="h-9 w-24 rounded-xl bg-[#f6f1e8] px-2 text-sm font-medium outline-none ring-1 ring-transparent focus:ring-herb"
+                              />
+                              <span className="text-xs font-semibold">{state.usage_unit}</span>
+                            </div>
+
+                            {remainingInfo ? (
+                              <div className="flex items-center gap-1.5 text-xs">
+                                <span className="text-muted">Remaining:</span>
+                                {remainingInfo.isOut ? (
+                                  <span className="font-semibold text-[#9a3412]">
+                                    0 {remainingInfo.unit} · Will be marked Out
+                                  </span>
+                                ) : (
+                                  <span className="font-semibold text-herb">
+                                    {remainingInfo.remaining} {remainingInfo.unit}
+                                  </span>
+                                )}
+                              </div>
+                            ) : null}
                           </div>
                         ) : (
                           <div>

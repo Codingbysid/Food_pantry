@@ -80,6 +80,7 @@ export function PantryScreen() {
   const [items, setItems] = useState<PantryItem[] | null>(null);
   const [staplesOnHand, setStaplesOnHand] = useState<string[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [text, setText] = useState("");
   const [photo, setPhoto] = useState<File | null>(null);
   const [parsing, setParsing] = useState(false);
@@ -332,6 +333,12 @@ export function PantryScreen() {
         </p>
       ) : null}
 
+      {notice ? (
+        <div className="mt-3 rounded-2xl bg-[#e6f4ea] px-4 py-2.5 text-sm font-semibold text-[#137333]">
+          {notice}
+        </div>
+      ) : null}
+
       <div className="-mx-4 mt-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
         {TABS.map((item) => (
           <button
@@ -498,7 +505,8 @@ export function PantryScreen() {
                         },
                       ]);
                       setError("");
-                      alert(`Added ${item.name} to shopping list.`);
+                      setNotice(`Added ${item.name} to shopping list.`);
+                      setTimeout(() => setNotice(""), 3500);
                     } catch (err) {
                       setError(err instanceof Error ? err.message : "Failed to add to shopping.");
                     }

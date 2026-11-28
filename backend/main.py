@@ -59,10 +59,39 @@ def _categories_from_form(raw: Optional[str]) -> list[str]:
     return parsed or DEFAULT_CATEGORIES
 
 
+def _normalize_source_url(url: str) -> str:
+    cleaned = (url or "").strip().rstrip("/")
+    if "?" in cleaned:
+        cleaned = cleaned.split("?")[0].rstrip("/")
+    return cleaned
+
+
 @app.post("/api/recipes/ingest-url")
 def ingest_url(body: IngestUrlRequest):
+    raw_url = body.url.strip()
+    norm_url = _normalize_source_url(raw_url)
+    supabase = get_supabase()
+    try:
+        existing = (
+            supabase.table("recipes")
+            .select("*")
+            .or_(f"source_url.eq.{raw_url},source_url.eq.{norm_url}")
+            .execute()
+            .data
+            or []
+        )
+        if existing:
+            return {
+                "status": "duplicate",
+                "message": "This recipe is already in your collection.",
+                "recipe": existing[0],
+                "recipe_id": existing[0].get("id"),
+            }
+    except Exception:
+        pass
+
     categories = body.user_categories or DEFAULT_CATEGORIES
-    return extract_recipe_from_reel(body.url.strip(), categories, body.fallback_caption)
+    return extract_recipe_from_reel(raw_url, categories, body.fallback_caption)
 
 
 @app.post("/api/recipes/ingest-fallback")
@@ -159,9 +188,11 @@ def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest):
             current,
         )
     except Exception as exc:
+        import traceback
+        traceback.print_exc()
         raise HTTPException(
             status_code=502,
-            detail="Could not adapt that recipe. Try again in a moment.",
+            detail=f"Could not adapt that recipe: {str(exc)}",
         ) from exc
 
 

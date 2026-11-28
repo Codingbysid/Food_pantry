@@ -21,6 +21,14 @@ class IdentityTests(unittest.TestCase):
         self.assertTrue(same_identity("whole milk", "milk"))
         self.assertFalse(same_identity("milk", "coconut milk"))
 
+    def test_preparation_and_plural_normalization(self):
+        self.assertTrue(same_identity("Onion, finely chopped", "onions"))
+        self.assertTrue(same_identity("garlic cloves, finely chopped", "garlic"))
+        self.assertTrue(same_identity("garlic cloves", "garlic"))
+        self.assertTrue(same_identity("tomatoes", "tomato"))
+        self.assertTrue(same_identity("potatoes", "potato"))
+        self.assertTrue(same_identity("lemons", "lemon"))
+
     def test_swap_is_not_an_identity_match(self):
         pantry = [{"name": "Greek yogurt", "quantity_label": "enough"}]
         self.assertIsNone(next((item for item in pantry if same_identity("heavy cream", item["name"])), None))

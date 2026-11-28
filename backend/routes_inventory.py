@@ -278,64 +278,100 @@ def add_deficits(body: DeficitShoppingRequest, x_user_id: Optional[str] = Header
     ]
     saved = []
     for line in body.lines:
-        if not line.name.strip() or line.required_quantity in (None, ""):
+        clean_name = " ".join((line.name or "").split())
+        if not clean_name:
             continue
-        key = requirement_key(body.recipe_id, body.servings, line.name, line.required_unit, body.occasion_id, user_id)
+        key = requirement_key(body.recipe_id, body.servings, clean_name, line.required_unit, body.occasion_id, user_id)
         purchase_qty = line.purchase_quantity if line.purchase_quantity not in (None, "") else line.required_quantity
         purchase_unit = line.purchase_unit or line.required_unit
+
+        is_exact = False
+        dec_purchase = None
+        dec_required = None
+        if purchase_qty not in (None, ""):
+            try:
+                dec_purchase = D(purchase_qty)
+                dec_required = D(line.required_quantity if line.required_quantity not in (None, "") else purchase_qty)
+                is_exact = True
+            except QuantityError:
+                is_exact = False
+
         match = next((row for row in existing if row.get("requirement_key") == key and not row.get("checked")), None)
         if match and not body.combine and not body.occasion_id:
-            match["required_quantity"] = format_decimal(D(line.required_quantity))
-            match["required_unit"] = line.required_unit
-            match["purchase_quantity"] = format_decimal(D(purchase_qty))
-            match["purchase_unit"] = purchase_unit
-            match["quantity_label"] = f"{match['purchase_quantity']} {purchase_unit}" if purchase_unit else match["purchase_quantity"]
+            if is_exact and dec_purchase is not None and dec_required is not None:
+                match["required_quantity"] = format_decimal(dec_required)
+                match["required_unit"] = line.required_unit
+                match["purchase_quantity"] = format_decimal(dec_purchase)
+                match["purchase_unit"] = purchase_unit
+                match["quantity_label"] = f"{match['purchase_quantity']} {purchase_unit}".strip()
+                match["tracking_mode"] = "exact"
+            else:
+                match["quantity_label"] = str(purchase_qty or line.required_quantity or "enough")
+                match["tracking_mode"] = "approximate"
+            match["recipe_servings"] = body.servings
             updated = supabase.table("shopping_list").update(
                 {
-                    "required_quantity": match["required_quantity"],
-                    "required_unit": match["required_unit"],
-                    "purchase_quantity": match["purchase_quantity"],
-                    "purchase_unit": match["purchase_unit"],
+                    "required_quantity": match.get("required_quantity"),
+                    "required_unit": match.get("required_unit"),
+                    "purchase_quantity": match.get("purchase_quantity"),
+                    "purchase_unit": match.get("purchase_unit"),
                     "quantity_label": match["quantity_label"],
+                    "tracking_mode": match["tracking_mode"],
                     "recipe_servings": body.servings,
                 }
             ).eq("id", match["id"]).execute()
             saved.extend(updated.data or [match])
             continue
-        if match and body.combine:
+        if match and body.combine and is_exact and dec_required is not None:
             try:
-                total, unit = add_amounts(match.get("required_quantity"), match.get("required_unit"), line.required_quantity, line.required_unit)
-            except QuantityError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            match["required_quantity"] = total
-            match["required_unit"] = unit
-            match["purchase_quantity"] = total
-            match["purchase_unit"] = unit
-            match["quantity_label"] = f"{total} {unit}"
-            updated = supabase.table("shopping_list").update(
-                {
-                    "required_quantity": total,
-                    "required_unit": unit,
-                    "purchase_quantity": total,
-                    "purchase_unit": unit,
-                    "quantity_label": match["quantity_label"],
-                }
-            ).eq("id", match["id"]).execute()
-            saved.extend(updated.data or [match])
-            continue
-        row = {
-            "name": " ".join(line.name.split()),
-            "quantity_label": f"{format_decimal(D(purchase_qty))} {purchase_unit}" if purchase_unit else format_decimal(D(purchase_qty)),
-            "required_quantity": format_decimal(D(line.required_quantity)),
-            "required_unit": line.required_unit,
-            "purchase_quantity": format_decimal(D(purchase_qty)),
-            "purchase_unit": purchase_unit,
-            "tracking_mode": "exact",
-            "requirement_key": key,
-            "recipe_servings": body.servings,
-            "source_recipe_id": body.recipe_id,
-            "checked": False,
-        }
+                total, unit = add_amounts(match.get("required_quantity"), match.get("required_unit"), str(dec_required), line.required_unit)
+                match["required_quantity"] = total
+                match["required_unit"] = unit
+                match["purchase_quantity"] = total
+                match["purchase_unit"] = unit
+                match["quantity_label"] = f"{total} {unit}".strip()
+                updated = supabase.table("shopping_list").update(
+                    {
+                        "required_quantity": total,
+                        "required_unit": unit,
+                        "purchase_quantity": total,
+                        "purchase_unit": unit,
+                        "quantity_label": match["quantity_label"],
+                    }
+                ).eq("id", match["id"]).execute()
+                saved.extend(updated.data or [match])
+                continue
+            except QuantityError:
+                pass
+
+        if is_exact and dec_purchase is not None and dec_required is not None:
+            row = {
+                "name": clean_name,
+                "quantity_label": f"{format_decimal(dec_purchase)} {purchase_unit}".strip() if purchase_unit else format_decimal(dec_purchase),
+                "required_quantity": format_decimal(dec_required),
+                "required_unit": line.required_unit,
+                "purchase_quantity": format_decimal(dec_purchase),
+                "purchase_unit": purchase_unit,
+                "tracking_mode": "exact",
+                "requirement_key": key,
+                "recipe_servings": body.servings,
+                "source_recipe_id": body.recipe_id,
+                "checked": False,
+            }
+        else:
+            row = {
+                "name": clean_name,
+                "quantity_label": str(purchase_qty or line.required_quantity or "enough"),
+                "required_quantity": None,
+                "required_unit": line.required_unit,
+                "purchase_quantity": None,
+                "purchase_unit": purchase_unit,
+                "tracking_mode": "approximate",
+                "requirement_key": key,
+                "recipe_servings": body.servings,
+                "source_recipe_id": body.recipe_id,
+                "checked": False,
+            }
         if user_id:
             row["user_id"] = user_id
         inserted = supabase.table("shopping_list").insert(row).execute().data or []

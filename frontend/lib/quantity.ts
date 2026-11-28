@@ -34,3 +34,55 @@ export function formatStockDisplay(item: {
   }
   return "Enough";
 }
+
+export function calculateRemaining(
+  availQty?: string | number | null,
+  availUnit?: string | null,
+  usageQty?: string | number | null,
+  usageUnit?: string | null
+): { remaining: string; unit: string; isOut: boolean } | null {
+  if (availQty === undefined || availQty === null || availQty === "" || !availUnit) return null;
+  if (usageQty === undefined || usageQty === null || usageQty === "" || !usageUnit) return null;
+
+  const a = parseFloat(String(availQty));
+  const u = parseFloat(String(usageQty));
+  if (isNaN(a) || isNaN(u)) return null;
+
+  let aBase = a;
+  let uBase = u;
+  const aUnit = availUnit.toLowerCase();
+  const uUnit = usageUnit.toLowerCase();
+
+  const isMass = ["g", "kg"].includes(aUnit) && ["g", "kg"].includes(uUnit);
+  const isVol = ["ml", "l"].includes(aUnit) && ["ml", "l"].includes(uUnit);
+  const isCount = aUnit === "count" && uUnit === "count";
+
+  if (!isMass && !isVol && !isCount && aUnit !== uUnit) {
+    return null;
+  }
+
+  if (isMass) {
+    if (aUnit === "kg") aBase = a * 1000;
+    if (uUnit === "kg") uBase = u * 1000;
+    const diff = aBase - uBase;
+    if (diff <= 0) return { remaining: "0", unit: availUnit, isOut: true };
+    if (availUnit === "kg" && diff >= 1000) {
+      return { remaining: String(Math.round((diff / 1000) * 100) / 100), unit: "kg", isOut: false };
+    }
+    return { remaining: String(Math.round(diff * 100) / 100), unit: "g", isOut: false };
+  }
+
+  if (isVol) {
+    if (aUnit === "l") aBase = a * 1000;
+    if (uUnit === "l") uBase = u * 1000;
+    const diff = aBase - uBase;
+    if (diff <= 0) return { remaining: "0", unit: availUnit, isOut: true };
+    if (availUnit === "l" && diff >= 1000) {
+      return { remaining: String(Math.round((diff / 1000) * 100) / 100), unit: "L", isOut: false };
+    }
+    return { remaining: String(Math.round(diff * 100) / 100), unit: "ml", isOut: false };
+  }
+
+  const diff = a - u;
+  return { remaining: String(Math.max(0, Math.round(diff * 100) / 100)), unit: availUnit, isOut: diff <= 0 };
+}

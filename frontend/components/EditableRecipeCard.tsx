@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { saveRecipe, updateRecipe } from "@/lib/api";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { ROLE_META, ROLES } from "@/lib/roles";
-import type { ExtractedRecipe, Ingredient, IngredientRole, RecipeDraft, RecipeStep } from "@/lib/types";
+import type { ExtractedRecipe, Ingredient, IngredientRole, RecipeDraft, RecipeStep, SavedRecipe } from "@/lib/types";
 
 const fieldClass =
   "w-full rounded-2xl bg-[#f6f1e8] px-3 py-2.5 text-base text-ink outline-none ring-1 ring-transparent focus:ring-herb";
@@ -31,11 +31,15 @@ export function EditableRecipeCard({
   sourceUrl,
   rawCaption,
   recipeId,
+  onCancel,
+  onSaved,
 }: {
   initial: ExtractedRecipe;
   sourceUrl: string | null;
   rawCaption: string | null;
   recipeId?: string;
+  onCancel?: () => void;
+  onSaved?: (saved: SavedRecipe) => void;
 }) {
   const router = useRouter();
   const { customCategories } = useUserProfile();
@@ -141,11 +145,16 @@ export function EditableRecipeCard({
     setError("");
     try {
       if (recipeId) {
-        await updateRecipe(recipeId, draft);
+        const updated = await updateRecipe(recipeId, draft);
+        if (onSaved) {
+          onSaved(updated);
+        } else {
+          router.push("/");
+        }
       } else {
         await saveRecipe(draft);
+        router.push("/");
       }
-      router.push("/");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save this recipe.");
       setSaving(false);
@@ -413,13 +422,24 @@ export function EditableRecipeCard({
             {error}
           </p>
         ) : null}
-        <button
-          type="submit"
-          disabled={saving || !recipe.title.trim()}
-          className="h-12 w-full rounded-2xl bg-herb text-lg font-semibold text-white disabled:opacity-60"
-        >
-          {saving ? "Saving…" : recipeId ? "Save changes" : "Save Recipe"}
-        </button>
+        <div className="flex gap-2">
+          {onCancel ? (
+            <button
+              type="button"
+              onClick={onCancel}
+              className="h-12 rounded-2xl bg-card px-5 font-semibold text-ink ring-1 ring-black/10"
+            >
+              Cancel
+            </button>
+          ) : null}
+          <button
+            type="submit"
+            disabled={saving || !recipe.title.trim()}
+            className="h-12 flex-1 rounded-2xl bg-herb text-lg font-semibold text-white disabled:opacity-60"
+          >
+            {saving ? "Saving…" : recipeId ? "Save changes" : "Save Recipe"}
+          </button>
+        </div>
       </div>
     </form>
   );

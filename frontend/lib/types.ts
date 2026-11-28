@@ -45,6 +45,12 @@ export type IngestResponse =
       raw_caption: string | null;
     }
   | {
+      status: "duplicate";
+      message: string;
+      recipe: ExtractedRecipe;
+      recipe_id?: string;
+    }
+  | {
       status: "needs_fallback";
       error: string;
       message: string;

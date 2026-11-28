@@ -13,15 +13,41 @@ def _tables() -> dict:
 def normalize_name(value: str) -> str:
     text = (value or "").lower().replace("’", "'")
     text = re.sub(r"\([^)]*\)", " ", text)
+    # Strip trailing prep clauses after commas (e.g. "onion, finely chopped" -> "onion")
+    if "," in text:
+        text = text.split(",", 1)[0]
+    prep_patterns = [
+        r"\b(?:finely|coarsely|thinly|freshly)?\s*(?:chopped|minced|diced|sliced|grated|crushed|peeled|ground|to taste|warm|cold|melted)\b",
+        r"\b(?:fresh|dried|raw|cooked)\b",
+    ]
+    for pat in prep_patterns:
+        text = re.sub(pat, " ", text, flags=re.IGNORECASE)
+    # Strip count/container words when attached: "garlic cloves" -> "garlic", "cloves of garlic" -> "garlic"
+    text = re.sub(r"\b(?:cloves?|sprigs?|heads?|stalks?)\s+(?:of\s+)?", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\s+(?:cloves?|sprigs?|heads?|stalks?)\b", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"^\d+[\d./]*\s*", "", text)
     return " ".join(text.split())
 
 
 def identity(name: str) -> str:
-    """Canonical pantry identity. Matching is exact after aliases, never a substring."""
+    """Canonical pantry identity. Matching is exact after aliases and normalization, never a substring."""
     text = normalize_name(name)
     if not text:
         return ""
-    return _tables()["aliases"].get(text, text)
+    tables = _tables()
+    aliases = tables["aliases"]
+    if text in aliases:
+        return aliases[text]
+    singular = text
+    if singular.endswith("oes") and len(singular) > 4:
+        singular = singular[:-2]
+    elif singular.endswith("ies") and len(singular) > 4:
+        singular = singular[:-3] + "i"
+    elif singular.endswith("s") and not singular.endswith(("ss", "us", "is", "ce", "se")) and len(singular) > 3:
+        singular = singular[:-1]
+    if singular in aliases:
+        return aliases[singular]
+    return singular
 
 
 def same_identity(left: str, right: str) -> bool:

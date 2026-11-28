@@ -10,7 +10,7 @@ import { EditableRecipeCard } from "./EditableRecipeCard";
 import { FallbackIngest } from "./FallbackIngest";
 import { Shell } from "./Shell";
 
-type Phase = "idle" | "extracting" | "fallback" | "editing";
+type Phase = "idle" | "extracting" | "fallback" | "editing" | "duplicate";
 
 function isHttpUrl(value: string) {
   try {
@@ -37,6 +37,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
     "Could not auto-extract Reel. Paste the caption or upload screenshots instead.",
   );
   const [recipe, setRecipe] = useState<ExtractedRecipe | null>(null);
+  const [duplicateInfo, setDuplicateInfo] = useState<{ id?: string; title: string } | null>(null);
   const [rawCaption, setRawCaption] = useState<string | null>(null);
   const [fallbackBusy, setFallbackBusy] = useState(false);
 
@@ -50,6 +51,11 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
           setRecipe(result.recipe);
           setRawCaption(result.raw_caption);
           setPhase("editing");
+          return;
+        }
+        if (result.status === "duplicate") {
+          setDuplicateInfo({ id: result.recipe_id, title: result.recipe.title });
+          setPhase("duplicate");
           return;
         }
         setFallbackMessage(result.message);
@@ -152,6 +158,38 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
 
         {phase === "fallback" ? (
           <FallbackIngest message={fallbackMessage} busy={fallbackBusy} onSubmit={submitFallback} />
+        ) : null}
+
+        {phase === "duplicate" && duplicateInfo ? (
+          <div className="rounded-3xl bg-card p-6 ring-1 ring-black/5">
+            <span className="rounded-full bg-[#f6f1e8] px-3 py-1 text-xs font-semibold text-muted">
+              Already saved
+            </span>
+            <h2 className="mt-3 font-serif text-3xl">{duplicateInfo.title}</h2>
+            <p className="mt-2 text-sm text-muted">
+              This Instagram Reel has already been added to your recipe collection.
+            </p>
+            <div className="mt-6 flex flex-wrap gap-3">
+              {duplicateInfo.id ? (
+                <Link
+                  href={`/recipes/${duplicateInfo.id}`}
+                  className="rounded-2xl bg-herb px-5 py-3 text-sm font-semibold text-white hover:opacity-90"
+                >
+                  Open existing recipe
+                </Link>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => {
+                  setUrl("");
+                  setPhase("idle");
+                }}
+                className="rounded-2xl bg-[#efeae2] px-5 py-3 text-sm font-semibold text-ink hover:opacity-90"
+              >
+                Add a different recipe
+              </button>
+            </div>
+          </div>
         ) : null}
 
         {phase === "editing" && recipe ? (

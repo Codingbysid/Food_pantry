@@ -9,6 +9,7 @@ import { AdaptDrawer } from "./AdaptDrawer";
 import { CookSheet } from "./CookSheet";
 import { EditableRecipeCard } from "./EditableRecipeCard";
 import { QuantityCheck } from "./QuantityCheck";
+import { RecipeReader } from "./RecipeReader";
 import { Shell } from "./Shell";
 
 export function RecipeDetail({
@@ -27,6 +28,7 @@ export function RecipeDetail({
   const [error, setError] = useState("");
   const [adaptOpen, setAdaptOpen] = useState(startAdapt);
   const [cooking, setCooking] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -98,41 +100,55 @@ export function RecipeDetail({
 
             {active ? (
               <AdaptedCookView adaptation={active} />
-            ) : (
+            ) : isEditing ? (
               <EditableRecipeCard
                 recipeId={recipe.id}
                 initial={recipe}
                 sourceUrl={recipe.source_url}
                 rawCaption={recipe.raw_caption}
+                onCancel={() => setIsEditing(false)}
+                onSaved={(updated) => {
+                  setRecipe(updated);
+                  setIsEditing(false);
+                }}
+              />
+            ) : (
+              <RecipeReader
+                recipe={recipe}
+                onEdit={() => setIsEditing(true)}
               />
             )}
 
-            <div className="mt-4">
-              <QuantityCheck
-                recipeId={recipe.id}
-                ingredients={currentIngredients}
-                recipeServings={recipe.servings || 2}
-                chosenServings={servings}
-                onServingsChange={setServings}
-              />
-            </div>
+            {!isEditing ? (
+              <>
+                <div className="mt-4">
+                  <QuantityCheck
+                    recipeId={recipe.id}
+                    ingredients={currentIngredients}
+                    recipeServings={recipe.servings || 2}
+                    chosenServings={servings}
+                    onServingsChange={setServings}
+                  />
+                </div>
 
-            <div className="mt-4 mb-8 flex gap-2">
-              <button
-                type="button"
-                onClick={() => setAdaptOpen(true)}
-                className="h-12 flex-1 rounded-2xl bg-herb font-semibold text-white"
-              >
-                Adapt this recipe
-              </button>
-              <button
-                type="button"
-                onClick={() => setCooking(true)}
-                className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
-              >
-                Cook this dish
-              </button>
-            </div>
+                <div className="mt-4 mb-8 flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setAdaptOpen(true)}
+                    className="h-12 flex-1 rounded-2xl bg-herb font-semibold text-white"
+                  >
+                    Adapt this recipe
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCooking(true)}
+                    className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
+                  >
+                    Cook this dish
+                  </button>
+                </div>
+              </>
+            ) : null}
           </>
         ) : null}
       </div>

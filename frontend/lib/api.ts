@@ -39,7 +39,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(apiUrl(path), init);
   } catch {
-    throw new Error("The recipe API isn't reachable. Start the backend on port 8000.");
+    throw new Error("Unable to reach the server. Please check your internet connection or try again.");
   }
   if (!response.ok) throw new Error(await errorMessage(response));
   return response.json() as Promise<T>;

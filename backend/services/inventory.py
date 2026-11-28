@@ -150,6 +150,22 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
             assessment = assess_stock(slot["required"], owned)
         batch = assessment.get("batch")
         required = None if slot["unparsed"] else slot["required"]
+        batch_mode = None
+        avail_q = None
+        avail_u = None
+        if batch:
+            batch_mode = batch.get("tracking_mode")
+            if (not batch_mode or batch_mode != "exact") and batch.get("quantity") not in (None, "") and batch.get("unit"):
+                batch_mode = "exact"
+            else:
+                batch_mode = batch_mode or "approximate"
+            if assessment.get("available"):
+                avail_q = assessment["available"]["quantity"]
+                avail_u = assessment["available"]["unit"]
+            elif batch.get("quantity") not in (None, ""):
+                avail_q = str(batch["quantity"])
+                avail_u = batch.get("unit")
+
         lines.append(
             {
                 "ingredient": slot["name"],
@@ -159,11 +175,11 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "required_quantity": None if not required else required[0],
                 "required_unit": None if not required else required[1],
                 "pantry_item_id": None if not batch else batch.get("id"),
-                "available_quantity": None if not assessment.get("available") else assessment["available"]["quantity"],
-                "available_unit": None if not assessment.get("available") else assessment["available"]["unit"],
+                "available_quantity": avail_q,
+                "available_unit": avail_u,
                 "shortfall_quantity": None if not assessment.get("shortfall") else assessment["shortfall"]["quantity"],
                 "shortfall_unit": None if not assessment.get("shortfall") else assessment["shortfall"]["unit"],
-                "tracking_mode": None if not batch else batch.get("tracking_mode") or "approximate",
+                "tracking_mode": batch_mode,
                 "stock_status": None if not batch else batch.get("stock_status"),
                 "scaled": slot["scaled"] and not slot["unparsed"],
             }
