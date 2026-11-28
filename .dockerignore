@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+frontend/node_modules
+frontend/.next
+backend/.venv
+**/.venv
+**/__pycache__
+*.mp4
+cookies.txt
+*.b64
