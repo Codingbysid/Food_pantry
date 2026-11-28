@@ -134,7 +134,7 @@ class Store:
                         {"name": "heavy cream", "quantity": "1 cup", "unit": None, "role": "flexible"},
                         {"name": "parsley", "quantity": None, "unit": None, "role": "garnish"},
                     ],
-                    "steps": [],
+                    "steps": [{"step_number": 1, "instruction": "Boil the pasta, then stir in the cream.", "timing_minutes": None}],
                     "created_at": "2026-11-28T00:00:00Z",
                 }
             ],
@@ -165,7 +165,8 @@ class AdaptationApiTests(unittest.TestCase):
         response = self.client.post("/api/recipes/recipe-1/adapt", json={"user_message": "No cream", "chat_history": []})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["adapted_title"], "Yogurt pasta")
-        recipe, pantry, profile, message, history = mocked.call_args.args
+        recipe, pantry, profile, message, history, current = mocked.call_args.args
+        self.assertIsNone(current)
         self.assertEqual(recipe["title"], "Cream pasta")
         self.assertEqual(pantry[1]["name"], "Greek yogurt")
         self.assertEqual(profile["allergies"], ["dairy"])
@@ -222,9 +223,10 @@ class AdaptationApiTests(unittest.TestCase):
         response = self.client.get("/api/recommendations/tonight")
         self.assertEqual(response.status_code, 200)
         buckets = response.json()["buckets"]
-        self.assertEqual([item["title"] for item in buckets["works_with_swap"]], ["Cream pasta"])
+        self.assertEqual(buckets["works_with_swap"], [])
         self.assertEqual(buckets["ready_to_cook"], [])
-        self.assertTrue(buckets["use_these_first"] == [])
+        self.assertEqual([item["title"] for item in buckets["needs_adaptation"]], ["Cream pasta"])
+        self.assertTrue(any("Dairy" in conflict or "dairy" in conflict for conflict in buckets["needs_adaptation"][0]["dietary_conflicts"]))
 
 
 class RecommenderTests(unittest.TestCase):
@@ -238,6 +240,7 @@ class RecommenderTests(unittest.TestCase):
                     {"name": "eggs", "quantity": "2", "role": "core"},
                     {"name": "chives", "quantity": None, "role": "garnish"},
                 ],
+                "steps": [{"step_number": 1, "instruction": "Fry the eggs and finish with chives.", "timing_minutes": None}],
             }
         ]
         pantry = [{"name": "eggs", "quantity_label": "low", "use_soon": True}]

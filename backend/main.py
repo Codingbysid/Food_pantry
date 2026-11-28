@@ -9,7 +9,8 @@ from supabase import create_client
 
 from schemas import IngestUrlRequest, RecipeCreate
 from schemas_adapt import AdaptRecipeRequest, PostCookRequest, SaveAdaptationRequest
-from schemas_pantry import BulkConfirmRequest, PantryItemUpdate, StaplesSyncRequest
+from schemas_pantry import BulkConfirmRequest, PantryItemUpdate, PantryMatchRequest, StaplesSyncRequest
+from services.identity import same_identity
 from routes_shopping import router as shopping_router
 from services.adapter import adapt_recipe_with_pantry
 from services.extractor import extract_recipe_from_fallback, extract_recipe_from_reel
@@ -143,7 +144,15 @@ def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest):
     profiles = supabase.table("user_profile").select("*").limit(1).execute().data or []
     profile = profiles[0] if profiles else {"dietary_rules": [], "allergies": [], "custom_categories": []}
     try:
-        return adapt_recipe_with_pantry(recipe, pantry, profile, body.user_message.strip(), body.chat_history)
+        current = body.current_adaptation.model_dump() if body.current_adaptation else None
+        return adapt_recipe_with_pantry(
+            recipe,
+            pantry,
+            profile,
+            body.user_message.strip(),
+            body.chat_history,
+            current,
+        )
     except Exception as exc:
         raise HTTPException(
             status_code=502,
@@ -195,10 +204,12 @@ def tonight_recommendations(tag: Optional[str] = Query("All")):
     supabase = get_supabase()
     recipes = supabase.table("recipes").select("*").order("created_at", desc=True).execute().data or []
     pantry = supabase.table("pantry_items").select("*").execute().data or []
+    profiles = supabase.table("user_profile").select("*").limit(1).execute().data or []
+    profile = profiles[0] if profiles else {"dietary_rules": [], "allergies": []}
     return {
         "tag": tag or "All",
         "pantry_count": len(pantry),
-        "buckets": rank_recipes_for_tonight(recipes, pantry, tag),
+        "buckets": rank_recipes_for_tonight(recipes, pantry, tag, profile),
     }
 
 
@@ -279,6 +290,16 @@ def list_pantry(
     return result.data or []
 
 
+@app.post("/api/pantry/match")
+def match_pantry_ingredients(body: PantryMatchRequest):
+    names = [name.strip() for name in body.names if name and name.strip()]
+    if not names:
+        return []
+    supabase = get_supabase()
+    rows = supabase.table("pantry_items").select("*").execute().data or []
+    return [row for row in rows if any(same_identity(row.get("name") or "", name) for name in names)]
+
+
 @app.post("/api/pantry/staples/sync")
 def sync_staples(body: StaplesSyncRequest):
     wanted = []
@@ -329,7 +350,13 @@ def sync_staples(body: StaplesSyncRequest):
 
     for row in existing:
         if row.get("is_staple") and row["name"].strip().lower() not in seen:
-            supabase.table("pantry_items").delete().eq("id", row["id"]).execute()
+            updated = (
+                supabase.table("pantry_items")
+                .update({"is_staple": False, "updated_at": datetime.now(timezone.utc).isoformat()})
+                .eq("id", row["id"])
+                .execute()
+            )
+            saved.extend(updated.data or [])
 
     return {"items": saved}
 

@@ -9,12 +9,13 @@ import { RecipeDiffView } from "./RecipeDiffView";
 type Props = {
   recipeId: string;
   open: boolean;
+  initialRequest?: string;
   onClose: () => void;
   onSaved: (saved: SavedAdaptation) => void;
 };
 
-export function AdaptDrawer({ recipeId, open, onClose, onSaved }: Props) {
-  const [message, setMessage] = useState("");
+export function AdaptDrawer({ recipeId, open, initialRequest = "", onClose, onSaved }: Props) {
+  const [message, setMessage] = useState(initialRequest);
   const [history, setHistory] = useState<ChatMessage[]>([]);
   const [diff, setDiff] = useState<AdaptationDiff | null>(null);
   const [prompt, setPrompt] = useState("");
@@ -33,7 +34,7 @@ export function AdaptDrawer({ recipeId, open, onClose, onSaved }: Props) {
     setNotice("");
     setMessage("");
     try {
-      const next = await adaptRecipe(recipeId, trimmed, history);
+      const next = await adaptRecipe(recipeId, trimmed, history, diff);
       setDiff(next);
       setPrompt(trimmed);
       setHistory((current) => [

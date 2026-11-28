@@ -5,7 +5,10 @@ from pydantic import BaseModel, Field, model_validator
 
 class Ingredient(BaseModel):
     name: str
-    quantity: Optional[str] = Field(None, description="Exact amount if stated, else null")
+    quantity: Optional[str] = Field(
+        None,
+        description="Creator-stated amount, copied exactly. An estimate belongs in missing_fields with an Estimated: prefix, not as if the creator stated it.",
+    )
     unit: Optional[str] = None
     role: Literal["core", "flexible", "garnish"] = Field(
         ..., description="core=dish fails without it, flexible=easily swapped, garnish=optional finish"
@@ -29,7 +32,7 @@ class ExtractedRecipe(BaseModel):
     extraction_status: Literal["complete", "needs_review"]
     missing_fields: list[str] = Field(
         default_factory=list,
-        description="List any missing quantities, cooking temps, or unclear steps. Never guess.",
+        description="Gaps and estimates. Estimates start with 'Estimated:' and name the value. Leave a value null only when a guess would change the dish.",
     )
 
 

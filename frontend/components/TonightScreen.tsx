@@ -13,6 +13,8 @@ const EMPTY_BUCKETS: TonightBuckets = {
   ready_to_cook: [],
   works_with_swap: [],
   almost_there: [],
+  needs_adaptation: [],
+  unresolved: [],
   use_these_first: [],
 };
 
@@ -30,12 +32,22 @@ const SECTIONS: { key: keyof TonightBuckets; title: string; subtitle: string }[]
   {
     key: "works_with_swap",
     title: "Works with a swap",
-    subtitle: "Core ingredients are covered. One or two flexible items can change.",
+    subtitle: "A specific pantry item can stand in.",
   },
   {
     key: "almost_there",
     title: "Almost there",
-    subtitle: "Only one or two core ingredients are missing",
+    subtitle: "One or two required items are still missing.",
+  },
+  {
+    key: "needs_adaptation",
+    title: "Needs adaptation",
+    subtitle: "A swap is not available, or a diet or label question is unresolved.",
+  },
+  {
+    key: "unresolved",
+    title: "Finish the card",
+    subtitle: "These saved cards are missing ingredients or steps.",
   },
 ];
 
@@ -104,7 +116,7 @@ export function TonightScreen() {
       <header className="mb-5">
         <p className="text-sm font-semibold uppercase tracking-wider text-muted">Saved recipes first</p>
         <h1 className="mt-1 font-serif text-4xl tracking-tight">What can I cook tonight?</h1>
-        <p className="mt-2 text-muted">{`${pantryCount} pantry ${pantryCount === 1 ? "item" : "items"} matched by role, not by a percentage.`}</p>
+        <p className="mt-2 text-muted">{`${pantryCount} pantry ${pantryCount === 1 ? "item" : "items"} on hand.`}</p>
       </header>
 
       <div className="mb-4 flex justify-end">
@@ -120,6 +132,7 @@ export function TonightScreen() {
             type="button"
             aria-pressed={activeTag === item}
             onClick={() => {
+              if (item === activeTag) return;
               setLoading(true);
               setTag(item);
             }}
@@ -188,7 +201,7 @@ export function TonightScreen() {
                       recipe={recipe}
                       added={Boolean(addedIds[recipe.recipe_id])}
                       adding={addingId === recipe.recipe_id}
-                      onAddMissing={() => addMissing(recipe.recipe_id, recipe.missing_core)}
+                      onAddMissing={() => addMissing(recipe.recipe_id, recipe.missing_required ?? [])}
                     />
                   ))}
                 </div>
@@ -212,57 +225,60 @@ function RecommendationCard({
   adding: boolean;
   onAddMissing: () => void;
 }) {
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const missing = recipe.missing_required ?? [];
+  const summary = recipe.swap_plan?.[0] || recipe.what_changes;
+  const primary = recipe.bucket === "ready_to_cook" ? "Cook" : recipe.bucket === "unresolved" ? "Finish card" : "Adapt";
+
   return (
     <article className="rounded-3xl bg-card p-4 ring-1 ring-black/5">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-xl font-semibold leading-tight">
-            <Link href={`/recipes/${recipe.recipe_id}`} className="hover:underline">
-              {recipe.title}
-            </Link>
-          </h3>
+          <h3 className="text-xl font-semibold leading-tight">{recipe.title}</h3>
           <p className="mt-1 text-sm text-muted">
-            {recipe.creator_handle ? `@${recipe.creator_handle.replace(/^@/, "")}` : "Saved recipe"}
-            {recipe.prep_time_minutes ? ` · ${recipe.prep_time_minutes} min` : ""}
-            {recipe.servings ? ` · ${recipe.servings} servings` : ""}
+            {recipe.prep_time_minutes ? `${recipe.prep_time_minutes} min` : "Time not listed"}
+            {recipe.is_use_soon_priority ? " · Use soon" : ""}
           </p>
+          <p className="mt-2 text-sm">{summary}</p>
         </div>
-        {recipe.is_use_soon_priority ? (
-          <span className="shrink-0 rounded-full bg-banner px-2.5 py-1 text-xs font-semibold text-banner-ink">
-            Use soon
-          </span>
-        ) : null}
       </div>
-      <dl className="mt-3 space-y-1.5 rounded-2xl bg-paper p-3 text-sm">
-        <div>
-          <dt className="inline font-semibold">Why it works: </dt>
-          <dd className="inline text-muted">{recipe.why_it_works}</dd>
-        </div>
-        <div>
-          <dt className="inline font-semibold">What changes: </dt>
-          <dd className="inline text-muted">{recipe.what_changes}</dd>
-        </div>
-        <div>
-          <dt className="inline font-semibold">Result: </dt>
-          <dd className="inline text-muted">{recipe.result_difference}</dd>
-        </div>
-      </dl>
+      {detailsOpen ? (
+        <dl className="mt-3 space-y-1.5 rounded-2xl bg-paper p-3 text-sm">
+          <div>
+            <dt className="font-semibold">Why this works</dt>
+            <dd className="text-muted">{recipe.why_it_works}</dd>
+          </div>
+          <div>
+            <dt className="font-semibold">What changes</dt>
+            <dd className="text-muted">{recipe.what_changes}</dd>
+          </div>
+          {(recipe.dietary_conflicts ?? []).length > 0 ? (
+            <div>
+              <dt className="font-semibold">Kitchen conflict</dt>
+              <dd className="text-muted">{recipe.dietary_conflicts.join("; ")}</dd>
+            </div>
+          ) : null}
+        </dl>
+      ) : null}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-        {recipe.missing_core.length > 0 ? (
+        <button type="button" onClick={() => setDetailsOpen((open) => !open)} className="h-10 rounded-2xl px-3 text-sm font-semibold text-muted">
+          {detailsOpen ? "Hide why" : "Why this works"}
+        </button>
+        {missing.length > 0 ? (
           <button
             type="button"
             onClick={onAddMissing}
             disabled={added || adding}
             className="h-10 rounded-2xl bg-paper px-3 text-sm font-semibold ring-1 ring-black/10 disabled:text-herb"
           >
-            {added ? "Added to list" : adding ? "Adding…" : `Add ${recipe.missing_core.length} missing`}
+            {added ? "Added to list" : adding ? "Adding…" : `Add ${missing.length} missing`}
           </button>
         ) : null}
-        <Link href={`/recipes/${recipe.recipe_id}`} className="h-10 rounded-2xl bg-paper px-3 text-sm font-semibold leading-10 ring-1 ring-black/10">
-          View card
-        </Link>
-        <Link href={`/recipes/${recipe.recipe_id}?adapt=1`} className="h-10 rounded-2xl bg-herb px-3 text-sm font-semibold leading-10 text-white">
-          Adapt
+        <Link
+          href={recipe.bucket === "ready_to_cook" ? `/recipes/${recipe.recipe_id}` : `/recipes/${recipe.recipe_id}?adapt=1`}
+          className="h-10 rounded-2xl bg-herb px-3 text-sm font-semibold leading-10 text-white"
+        >
+          {primary}
         </Link>
       </div>
     </article>

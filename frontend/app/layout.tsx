@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { Newsreader, Source_Sans_3 } from "next/font/google";
 import { BottomNav } from "@/components/BottomNav";
+import { EditorDomGuard } from "@/components/EditorDomGuard";
 import { PwaInstallBanner } from "@/components/PwaInstallBanner";
 import { PwaRegister } from "@/components/PwaRegister";
 import "./globals.css";
@@ -47,8 +48,48 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${sans.variable} ${serif.variable} h-full antialiased`}>
-      <body className="min-h-dvh">
+    <html lang="en" className={`${sans.variable} ${serif.variable} h-full antialiased`} suppressHydrationWarning>
+      <head>
+        <script
+          id="strip-editor-dom-attrs"
+          dangerouslySetInnerHTML={{
+            __html: `(function () {
+  var host = location.hostname;
+  if (host !== "localhost" && host !== "127.0.0.1") return;
+  var attr = "data-cursor-ref";
+  function strip(node) {
+    if (!node || node.nodeType !== 1) return;
+    if (node.hasAttribute(attr)) node.removeAttribute(attr);
+    var found = node.querySelectorAll("[" + attr + "]");
+    for (var i = 0; i < found.length; i++) found[i].removeAttribute(attr);
+  }
+  var observer = new MutationObserver(function (records) {
+    for (var i = 0; i < records.length; i++) {
+      var record = records[i];
+      if (record.type === "attributes" && record.target && record.target.removeAttribute) {
+        record.target.removeAttribute(attr);
+      }
+      var added = record.addedNodes;
+      for (var j = 0; j < added.length; j++) strip(added[j]);
+    }
+  });
+  observer.observe(document.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: [attr],
+  });
+  window.__pantryStopEditorDomGuard = function () {
+    strip(document.documentElement);
+    observer.disconnect();
+    delete window.__pantryStopEditorDomGuard;
+  };
+})();`,
+          }}
+        />
+      </head>
+      <body className="min-h-dvh" suppressHydrationWarning>
+        <EditorDomGuard />
         {children}
         <Suspense fallback={null}>
           <PwaInstallBanner />

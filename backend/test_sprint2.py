@@ -150,8 +150,8 @@ class PantryApiTests(unittest.TestCase):
         self.assertEqual(names, {"Salt": True, "Rice": True})
 
         self.client.post("/api/pantry/staples/sync", json={"names": ["Rice"]})
-        remaining = self.client.get("/api/pantry").json()
-        self.assertEqual([row["name"] for row in remaining], ["Rice"])
+        remaining = {row["name"]: row["is_staple"] for row in self.client.get("/api/pantry").json()}
+        self.assertEqual(remaining, {"Salt": False, "Rice": True})
 
     def test_shopping_list_move(self):
         self.client.post(

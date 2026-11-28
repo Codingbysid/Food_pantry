@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
   confirmGroceries,
   deletePantryItem,
@@ -15,6 +15,21 @@ import { STAPLES } from "@/lib/staples";
 import { Shell } from "./Shell";
 
 type Tab = "all" | "use_soon" | StoragePlace;
+type DraftRow = PantryDraft & { clientId: string };
+
+function newDraft(partial: Partial<PantryDraft> = {}): DraftRow {
+  return {
+    clientId: crypto.randomUUID(),
+    name: "",
+    quantity_label: "enough",
+    storage: "pantry",
+    brand_variant: null,
+    is_staple: false,
+    use_soon: false,
+    expiry_date: null,
+    ...partial,
+  };
+}
 
 const TABS: { id: Tab; label: string }[] = [
   { id: "all", label: "All" },
@@ -24,16 +39,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "pantry", label: "Pantry" },
 ];
 
-function blankDraft(): PantryDraft {
-  return {
-    name: "",
-    quantity_label: "enough",
-    storage: "pantry",
-    brand_variant: null,
-    is_staple: false,
-    use_soon: false,
-    expiry_date: null,
-  };
+function blankDraft(): DraftRow {
+  return newDraft();
 }
 
 function fromParsed(item: {
@@ -42,8 +49,9 @@ function fromParsed(item: {
   storage: StoragePlace;
   brand_variant: string | null;
   use_soon: boolean;
-}): PantryDraft {
+}): DraftRow {
   return {
+    clientId: crypto.randomUUID(),
     name: item.name,
     quantity_label: item.quantity_label || "enough",
     storage: item.storage,
@@ -71,7 +79,11 @@ export function PantryScreen() {
   const [text, setText] = useState("");
   const [photo, setPhoto] = useState<File | null>(null);
   const [parsing, setParsing] = useState(false);
-  const [drafts, setDrafts] = useState<PantryDraft[] | null>(null);
+  const [drafts, setDrafts] = useState<DraftRow[] | null>(null);
+  const [manualName, setManualName] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editDraft, setEditDraft] = useState<PantryDraft | null>(null);
+  const loadId = useRef(0);
   const [destination, setDestination] = useState<GroceryDestination>("pantry");
   const [confirming, setConfirming] = useState(false);
   const [staplesOpen, setStaplesOpen] = useState(false);
@@ -97,11 +109,11 @@ export function PantryScreen() {
   }, []);
 
   useEffect(() => {
-    let cancelled = false;
+    const requestId = ++loadId.current;
     const filter = tab === "use_soon" ? { useSoon: true as const } : tab === "all" ? undefined : { storage: tab };
     listPantry(filter)
       .then((rows) => {
-        if (cancelled) return;
+        if (requestId !== loadId.current) return;
         setItems(rows);
         if (tab === "all") {
           const owned = new Set(rows.filter((row) => row.is_staple).map((row) => row.name.toLowerCase()));
@@ -110,14 +122,10 @@ export function PantryScreen() {
         setError("");
       })
       .catch((err: Error) => {
-        if (!cancelled) {
-          setItems([]);
-          setError(err.message);
-        }
+        if (requestId !== loadId.current) return;
+        setItems([]);
+        setError(err.message);
       });
-    return () => {
-      cancelled = true;
-    };
   }, [tab]);
 
   async function onParse(event: FormEvent) {
@@ -148,7 +156,18 @@ export function PantryScreen() {
     setConfirming(true);
     setError("");
     try {
-      await confirmGroceries(destination, ready);
+      await confirmGroceries(
+        destination,
+        ready.map((item) => ({
+          name: item.name,
+          quantity_label: item.quantity_label,
+          storage: item.storage,
+          brand_variant: item.brand_variant,
+          is_staple: item.is_staple,
+          use_soon: item.use_soon,
+          expiry_date: item.expiry_date,
+        })),
+      );
       setDrafts(null);
       setText("");
       setPhoto(null);
@@ -159,6 +178,48 @@ export function PantryScreen() {
     } finally {
       setConfirming(false);
     }
+  }
+
+  async function addManual(event: FormEvent) {
+    event.preventDefault();
+    const name = manualName.trim();
+    if (!name) {
+      setError("Type an item name, such as eggs.");
+      return;
+    }
+    setError("");
+    try {
+      await confirmGroceries("pantry", [
+        { name, quantity_label: "enough", storage: "pantry", brand_variant: null, is_staple: false, use_soon: false, expiry_date: null },
+      ]);
+      setManualName("");
+      await load(tab);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not add that item.");
+    }
+  }
+
+  function startEdit(item: PantryItem) {
+    setEditingId(item.id);
+    setEditDraft({
+      name: item.name,
+      quantity_label: item.quantity_label,
+      storage: item.storage,
+      brand_variant: item.brand_variant,
+      is_staple: item.is_staple,
+      use_soon: item.use_soon,
+      expiry_date: item.expiry_date,
+    });
+  }
+
+  async function saveEdit(item: PantryItem) {
+    if (!editDraft || !editDraft.name.trim()) {
+      setError("An item needs a name.");
+      return;
+    }
+    await patchItem(item, { ...editDraft, name: editDraft.name.trim() });
+    setEditingId(null);
+    setEditDraft(null);
   }
 
   async function patchItem(item: PantryItem, changes: Partial<PantryDraft>) {
@@ -247,6 +308,19 @@ export function PantryScreen() {
         </div>
       </form>
 
+      <form onSubmit={addManual} className="mt-3 flex gap-2">
+        <input
+          value={manualName}
+          onChange={(event) => setManualName(event.target.value)}
+          placeholder="Add one item, such as eggs"
+          aria-label="Add a pantry item without a photo"
+          className="h-12 min-w-0 flex-1 rounded-2xl bg-card px-3 ring-1 ring-black/10"
+        />
+        <button type="submit" className="h-12 rounded-2xl bg-card px-4 text-sm font-semibold ring-1 ring-black/10">
+          Add
+        </button>
+      </form>
+
       {error ? (
         <p role="alert" className="mt-3 text-sm text-[#9a3412]">
           {error}
@@ -260,6 +334,7 @@ export function PantryScreen() {
             type="button"
             aria-pressed={tab === item.id}
             onClick={() => {
+              if (item.id === tab) return;
               setItems(null);
               setTab(item.id);
             }}
@@ -291,14 +366,31 @@ export function PantryScreen() {
                     {item.is_staple ? " · staple" : ""}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => removeItem(item)}
-                  className="text-sm font-semibold text-[#9a3412]"
-                >
-                  Remove
-                </button>
+                <div className="flex gap-3">
+                  <button type="button" onClick={() => startEdit(item)} className="text-sm font-semibold">
+                    Edit
+                  </button>
+                  <button type="button" onClick={() => removeItem(item)} className="text-sm font-semibold text-[#9a3412]">
+                    Remove
+                  </button>
+                </div>
               </div>
+              {editingId === item.id && editDraft ? (
+                <div className="mt-3 grid gap-2">
+                  <input aria-label="Item name" value={editDraft.name} onChange={(event) => setEditDraft({ ...editDraft, name: event.target.value })} className="h-11 rounded-xl bg-[#f6f1e8] px-3" />
+                  <input aria-label="Quantity" value={editDraft.quantity_label || ""} onChange={(event) => setEditDraft({ ...editDraft, quantity_label: event.target.value })} className="h-11 rounded-xl bg-[#f6f1e8] px-3" />
+                  <input aria-label="Brand or variant" value={editDraft.brand_variant || ""} onChange={(event) => setEditDraft({ ...editDraft, brand_variant: event.target.value || null })} className="h-11 rounded-xl bg-[#f6f1e8] px-3" placeholder="Brand or variant" />
+                  <select aria-label="Storage" value={editDraft.storage} onChange={(event) => setEditDraft({ ...editDraft, storage: event.target.value as StoragePlace })} className="h-11 rounded-xl bg-[#f6f1e8] px-3">
+                    {STORAGE_OPTIONS.map((place) => (
+                      <option key={place} value={place}>{place}</option>
+                    ))}
+                  </select>
+                  <input aria-label="Expiry date" type="date" value={editDraft.expiry_date || ""} onChange={(event) => setEditDraft({ ...editDraft, expiry_date: event.target.value || null })} className="h-11 rounded-xl bg-[#f6f1e8] px-3" />
+                  <button type="button" onClick={() => saveEdit(item)} className="h-11 rounded-2xl bg-herb font-semibold text-white">
+                    Save item
+                  </button>
+                </div>
+              ) : null}
               <div className="mt-3 flex flex-wrap gap-2">
                 {amount !== "enough" && amount !== "low" ? (
                   <span className="inline-flex h-10 items-center rounded-full bg-[#efeae2] px-3 text-sm font-semibold">
@@ -377,7 +469,7 @@ export function PantryScreen() {
             </div>
             <ul className="mt-4 space-y-3">
               {drafts.map((item, index) => (
-                <li key={`${item.name}-${index}`} className="rounded-3xl bg-card p-3 ring-1 ring-black/5">
+                <li key={item.clientId} className="rounded-3xl bg-card p-3 ring-1 ring-black/5">
                   <div className="flex gap-2">
                     <input
                       aria-label={`Item ${index + 1} name`}

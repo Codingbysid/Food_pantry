@@ -113,6 +113,23 @@ class ShoppingMoveTests(unittest.TestCase):
         self.assertEqual(milk["quantity_label"], "1L")
         self.assertTrue(milk["use_soon"])
 
+    def test_duplicate_names_do_not_crash_and_keep_variants(self):
+        self.store.tables["pantry_items"] = []
+        self.store.tables["shopping_list"] = [
+            {"id": "shop-1", "name": "milk", "quantity_label": "1L", "brand_variant": None},
+            {"id": "shop-2", "name": "milk", "quantity_label": "2L", "brand_variant": None},
+            {"id": "shop-3", "name": "milk", "quantity_label": "1L", "brand_variant": "oat"},
+        ]
+        response = self.client.post(
+            "/api/shopping-list/move-to-pantry",
+            json={"item_ids": ["shop-1", "shop-2", "shop-3"], "storage": "fridge"},
+        )
+        self.assertEqual(response.status_code, 200)
+        names = [(row["name"], row.get("brand_variant")) for row in self.store.tables["pantry_items"]]
+        self.assertEqual(len(names), 2)
+        self.assertIn(("milk", "oat"), names)
+        self.assertEqual(self.store.tables["shopping_list"], [])
+
     def test_invalid_storage_is_rejected(self):
         response = self.client.post(
             "/api/shopping-list/move-to-pantry",

@@ -56,6 +56,10 @@ class StaplesSyncRequest(BaseModel):
     names: list[str] = Field(default_factory=list)
 
 
+class PantryMatchRequest(BaseModel):
+    names: list[str] = Field(default_factory=list)
+
+
 class ShoppingItemUpdate(BaseModel):
     checked: Optional[bool] = None
     name: Optional[str] = None

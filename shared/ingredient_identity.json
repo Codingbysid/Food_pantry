@@ -1,0 +1,54 @@
+{
+  "aliases": {
+    "coriander leaves": "cilantro",
+    "fresh cilantro": "cilantro",
+    "coriander leaf": "cilantro",
+    "curd": "yogurt",
+    "dahi": "yogurt",
+    "plain yogurt": "yogurt",
+    "greek yogurt": "yogurt",
+    "greek yoghurt": "yogurt",
+    "yoghurt": "yogurt",
+    "scallions": "scallion",
+    "spring onion": "scallion",
+    "spring onions": "scallion",
+    "green onion": "scallion",
+    "green onions": "scallion",
+    "bell pepper": "capsicum",
+    "red bell pepper": "capsicum",
+    "heavy cream": "cream",
+    "double cream": "cream",
+    "whipping cream": "cream",
+    "whole milk": "milk",
+    "full fat milk": "milk",
+    "aubergine": "eggplant",
+    "courgette": "zucchini",
+    "prawns": "shrimp",
+    "minced beef": "beef",
+    "ground beef": "beef"
+  },
+  "swaps": {
+    "cream": ["yogurt", "milk"],
+    "butter": ["ghee", "oil"],
+    "sour cream": ["yogurt"],
+    "parmesan": ["paneer"],
+    "chicken stock": ["water"],
+    "vegetable stock": ["water"]
+  },
+  "allergen_identities": {
+    "dairy": ["milk", "cream", "butter", "cheese", "yogurt", "paneer", "ghee", "ricotta"],
+    "peanut": ["peanut", "peanut butter"],
+    "tree nuts": ["almond", "cashew", "walnut", "pistachio"],
+    "gluten": ["wheat", "flour", "bread", "pasta", "soy sauce"],
+    "egg": ["egg", "eggs"],
+    "shellfish": ["shrimp", "prawn"],
+    "soy": ["soy sauce", "tofu", "soy"]
+  },
+  "diet_blocked_identities": {
+    "vegetarian": ["beef", "chicken", "pork", "lamb", "fish", "shrimp", "meat"],
+    "vegan": ["beef", "chicken", "pork", "lamb", "fish", "shrimp", "meat", "milk", "cream", "butter", "cheese", "yogurt", "egg", "eggs", "honey", "ghee", "paneer"],
+    "no beef": ["beef"],
+    "dairy-free": ["milk", "cream", "butter", "cheese", "yogurt", "paneer", "ghee", "ricotta"],
+    "eggetarian": ["beef", "chicken", "pork", "lamb", "fish", "shrimp", "meat"]
+  }
+}

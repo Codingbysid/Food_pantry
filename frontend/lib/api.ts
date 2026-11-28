@@ -173,11 +173,28 @@ export function moveCheckedToPantry(itemIds: string[], storage: StoragePlace) {
   });
 }
 
-export function adaptRecipe(id: string, userMessage: string, chatHistory: ChatMessage[]) {
+export function adaptRecipe(
+  id: string,
+  userMessage: string,
+  chatHistory: ChatMessage[],
+  currentAdaptation?: AdaptationDiff | null,
+) {
   return request<AdaptationDiff>(`/api/recipes/${id}/adapt`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user_message: userMessage, chat_history: chatHistory }),
+    body: JSON.stringify({
+      user_message: userMessage,
+      chat_history: chatHistory,
+      current_adaptation: currentAdaptation ?? null,
+    }),
+  });
+}
+
+export function matchPantryIngredients(names: string[]) {
+  return request<PantryItem[]>("/api/pantry/match", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ names }),
   });
 }
 

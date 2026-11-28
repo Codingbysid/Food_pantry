@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from schemas_pantry import ShoppingItemUpdate
+from services.identity import identity
 
 router = APIRouter()
 
@@ -85,13 +86,18 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest):
     if not rows_to_move:
         raise HTTPException(status_code=404, detail="No matching shopping list items found.")
 
-    existing = supabase.table("pantry_items").select("id,name,quantity_label,storage,use_soon").execute()
-    existing_by_name_storage = {
-        (_clean_name(item.get("name") or "").lower(), item.get("storage") or "pantry"): item
+    existing = supabase.table("pantry_items").select("id,name,quantity_label,storage,use_soon,brand_variant").execute()
+    existing_by_key = {
+        (
+            identity(item.get("name") or ""),
+            item.get("storage") or "pantry",
+            _clean_name(item.get("brand_variant") or "").lower(),
+        ): item
         for item in (existing.data or [])
+        if item.get("id")
     }
 
-    new_rows: list[dict] = []
+    pending: dict[tuple, dict] = {}
     updated_count = 0
     moved_ids: list[str] = []
 
@@ -99,11 +105,12 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest):
         item_name = _clean_name(row.get("name") or "")
         if not item_name:
             continue
+        brand = _clean_name(row.get("brand_variant") or "") or None
         qty_label = (row.get("quantity_label") or "").strip() or "enough"
-        key = (item_name.lower(), payload.storage)
+        key = (identity(item_name), payload.storage, (brand or "").lower())
         moved_ids.append(str(row["id"]))
-        if key in existing_by_name_storage:
-            current = existing_by_name_storage[key]
+        current = existing_by_key.get(key)
+        if current and current.get("id"):
             supabase.table("pantry_items").update(
                 {
                     "quantity_label": qty_label,
@@ -111,19 +118,23 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest):
                 }
             ).eq("id", current["id"]).execute()
             updated_count += 1
-        else:
-            created = {
-                "name": item_name,
-                "quantity_label": qty_label,
-                "storage": payload.storage,
-                "brand_variant": None,
-                "is_staple": False,
-                "use_soon": _infer_use_soon(item_name, payload.storage),
-                "expiry_date": None,
-            }
-            new_rows.append(created)
-            existing_by_name_storage[key] = created
+            continue
+        # A second copy of the same formulation is merged into the row waiting to be inserted.
+        # A different brand stays on its own key and is never collapsed.
+        if key in pending:
+            pending[key]["quantity_label"] = qty_label
+            continue
+        pending[key] = {
+            "name": item_name,
+            "quantity_label": qty_label,
+            "storage": payload.storage,
+            "brand_variant": brand,
+            "is_staple": False,
+            "use_soon": _infer_use_soon(item_name, payload.storage),
+            "expiry_date": None,
+        }
 
+    new_rows = list(pending.values())
     inserted_rows: list[dict] = []
     if new_rows:
         inserted_rows = supabase.table("pantry_items").insert(new_rows).execute().data or []

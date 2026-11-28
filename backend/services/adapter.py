@@ -19,6 +19,7 @@ STRICT RULES:
 5. ALLERGY GUARDRAIL: Respect all user allergies strictly. Never claim a pantry item or brand is allergy-safe based solely on a photo or unverified brand name—add a note to `allergy_warnings` whenever cross-contamination or label verification is required.
 6. COMPLETE OUTPUT: Always return both the structured diff (`ingredient_changes`, `step_changes`) AND the full ready-to-cook `adapted_ingredients` and `adapted_steps`.
 7. Do not invent quantities the original recipe and the user did not provide. If a quantity is unknown, leave it null.
+8. If a current adapted recipe is provided, treat it as the recipe you are changing. Keep earlier swaps and step edits unless the user asks to undo them. If clarifying_question is set, the result is a draft, not a finished cook.
 """
 
 
@@ -32,12 +33,17 @@ def adapt_recipe_with_pantry(
     user_profile: dict,
     user_message: str,
     chat_history: list[ChatMessage],
+    current_adaptation: dict | None = None,
 ) -> dict:
     history_text = "\n".join(f"{message.role.upper()}: {message.content}" for message in chat_history[-6:])
+    current_text = json.dumps(current_adaptation, indent=2) if current_adaptation else "None"
 
     prompt = f"""
-ORIGINAL RECIPE:
-{json.dumps(recipe, indent=2)}
+ORIGINAL RECIPE (never overwrite this):
+{json.dumps({key: recipe.get(key) for key in ("title", "ingredients", "steps", "servings", "prep_time_minutes")}, indent=2)}
+
+CURRENT ADAPTED RECIPE (change this version; keep earlier edits unless the user undoes them):
+{current_text}
 
 CONFIRMED PANTRY INVENTORY:
 {json.dumps(pantry_items, indent=2)}

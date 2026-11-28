@@ -10,7 +10,15 @@ import { EditableRecipeCard } from "./EditableRecipeCard";
 import { FinishCooking } from "./FinishCooking";
 import { Shell } from "./Shell";
 
-export function RecipeDetail({ id, startAdapt = false }: { id: string; startAdapt?: boolean }) {
+export function RecipeDetail({
+  id,
+  startAdapt = false,
+  initialRequest = "",
+}: {
+  id: string;
+  startAdapt?: boolean;
+  initialRequest?: string;
+}) {
   const [recipe, setRecipe] = useState<SavedRecipe | null>(null);
   const [adaptations, setAdaptations] = useState<SavedAdaptation[]>([]);
   const [selected, setSelected] = useState("original");
@@ -118,6 +126,7 @@ export function RecipeDetail({ id, startAdapt = false }: { id: string; startAdap
         <AdaptDrawer
           recipeId={recipe.id}
           open={adaptOpen}
+          initialRequest={initialRequest}
           onClose={() => setAdaptOpen(false)}
           onSaved={(saved) => {
             setAdaptations((current) => [saved, ...current.filter((item) => item.id !== saved.id)]);

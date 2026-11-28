@@ -55,13 +55,18 @@ export type Recommendation = {
   prep_time_minutes: number | null;
   servings: number | null;
   tags: string[];
-  bucket: "ready_to_cook" | "works_with_swap" | "almost_there" | "use_these_first";
+  bucket: "ready_to_cook" | "works_with_swap" | "almost_there" | "needs_adaptation" | "unresolved" | "use_these_first";
   is_use_soon_priority: boolean;
   use_soon_matches: string[];
   matched_items: string[];
   missing_core: string[];
   missing_flexible: string[];
   missing_garnish: string[];
+  missing_required: string[];
+  swap_plan: string[];
+  dietary_conflicts: string[];
+  label_checks: string[];
+  unresolved_reasons: string[];
   low_stock_warnings: string[];
   why_it_works: string;
   what_changes: string;
@@ -72,18 +77,46 @@ export type TonightBuckets = {
   ready_to_cook: Recommendation[];
   works_with_swap: Recommendation[];
   almost_there: Recommendation[];
+  needs_adaptation: Recommendation[];
+  unresolved: Recommendation[];
   use_these_first: Recommendation[];
 };
 
-function normalizeForMatch(value: string) {
-  return value.toLowerCase().trim();
+const AMOUNT_WORDS = new Set([
+  "cup",
+  "cups",
+  "tbsp",
+  "tsp",
+  "teaspoon",
+  "tablespoon",
+  "g",
+  "kg",
+  "ml",
+  "oz",
+  "lb",
+  "clove",
+  "cloves",
+  "slice",
+  "slices",
+  "can",
+  "cans",
+]);
+
+function ingredientPhrase(value: string) {
+  const words = value
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/[^a-z\s]/g, " ")
+    .split(/\s+/)
+    .filter(Boolean);
+  while (words.length && (AMOUNT_WORDS.has(words[0]) || words[0].length === 1)) words.shift();
+  return words.join(" ");
 }
 
 function namesOverlap(original: string, name: string) {
-  const left = normalizeForMatch(original);
-  const right = normalizeForMatch(name);
-  if (!left || !right) return false;
-  return left.includes(right) || right.includes(left);
+  const left = ingredientPhrase(original);
+  const right = ingredientPhrase(name);
+  return Boolean(left) && left === right;
 }
 
 export function syncAdaptedIngredients(currentIngredients: Ingredient[], changes: IngredientChange[]): Ingredient[] {
@@ -93,7 +126,7 @@ export function syncAdaptedIngredients(currentIngredients: Ingredient[], changes
     const nextName = (change.replacement ?? "").trim();
     const byOriginal = updated.findIndex((item) => namesOverlap(change.original, item.name));
     const byReplacement = nextName
-      ? updated.findIndex((item) => normalizeForMatch(item.name) === normalizeForMatch(nextName))
+      ? updated.findIndex((item) => ingredientPhrase(item.name) === ingredientPhrase(nextName))
       : -1;
     const matchIndex = byOriginal !== -1 ? byOriginal : byReplacement;
 

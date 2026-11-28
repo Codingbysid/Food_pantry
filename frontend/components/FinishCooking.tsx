@@ -1,23 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { listPantry, postCookUpdate } from "@/lib/api";
+import { matchPantryIngredients, postCookUpdate } from "@/lib/api";
 import type { PantryItem } from "@/lib/pantry";
 
-type Status = "enough" | "low" | "out";
+type Status = "unchanged" | "enough" | "low" | "out";
 
 type Props = {
   ingredientNames: string[];
   open: boolean;
   onClose: () => void;
 };
-
-function matches(pantryName: string, ingredientName: string) {
-  const left = pantryName.trim().toLowerCase();
-  const right = ingredientName.trim().toLowerCase();
-  if (left.length < 3 || right.length < 3) return left === right;
-  return left === right || left.includes(right) || right.includes(left);
-}
 
 export function FinishCooking({ ingredientNames, open, onClose }: Props) {
   const [items, setItems] = useState<PantryItem[] | null>(null);
@@ -30,13 +23,12 @@ export function FinishCooking({ ingredientNames, open, onClose }: Props) {
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    listPantry()
+    const names = ingredientKey.split("|").filter(Boolean);
+    matchPantryIngredients(names)
       .then((rows) => {
         if (cancelled) return;
-        const names = ingredientKey.split("|").filter(Boolean);
-        const used = rows.filter((row) => names.some((name) => matches(row.name, name)));
-        setItems(used);
-        setChoices(Object.fromEntries(used.map((row) => [row.id, "enough" as Status])));
+        setItems(rows);
+        setChoices(Object.fromEntries(rows.map((row) => [row.id, "unchanged" as Status])));
       })
       .catch((err: Error) => {
         if (!cancelled) setError(err.message);
@@ -49,7 +41,9 @@ export function FinishCooking({ ingredientNames, open, onClose }: Props) {
   if (!open) return null;
 
   async function save() {
-    const updates = Object.entries(choices).map(([pantry_item_id, new_status]) => ({ pantry_item_id, new_status }));
+    const updates = Object.entries(choices)
+      .filter((entry): entry is [string, Exclude<Status, "unchanged">] => entry[1] !== "unchanged")
+      .map(([pantry_item_id, new_status]) => ({ pantry_item_id, new_status }));
     if (updates.length === 0) {
       onClose();
       return;
@@ -90,9 +84,11 @@ export function FinishCooking({ ingredientNames, open, onClose }: Props) {
           {items?.map((item) => (
             <li key={item.id} className="rounded-2xl bg-card p-3 ring-1 ring-black/5">
               <p className="font-semibold">{item.name}</p>
+              <p className="text-sm text-muted">Now: {item.quantity_label || "enough"}</p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {(
                   [
+                    ["unchanged", "Leave as is"],
                     ["enough", "Still enough"],
                     ["low", "Running low"],
                     ["out", "Used up"],

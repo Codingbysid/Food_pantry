@@ -55,6 +55,7 @@ class ChatMessage(BaseModel):
 class AdaptRecipeRequest(BaseModel):
     user_message: str
     chat_history: list[ChatMessage] = Field(default_factory=list)
+    current_adaptation: Optional[AdaptationDiffResponse] = None
 
 
 class SaveAdaptationRequest(AdaptationDiffResponse):

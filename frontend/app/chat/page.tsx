@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { listRecipes } from "@/lib/api";
 import type { SavedRecipe } from "@/lib/types";
@@ -9,6 +10,9 @@ import { Brand } from "@/components/Shell";
 export default function ChatPage() {
   const [recipes, setRecipes] = useState<SavedRecipe[] | null>(null);
   const [error, setError] = useState("");
+  const router = useRouter();
+  const [request, setRequest] = useState("");
+  const [recipeId, setRecipeId] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -34,8 +38,48 @@ export default function ChatPage() {
         <header className="mb-5 mt-4">
           <p className="text-sm font-semibold uppercase tracking-wider text-muted">Recipe chat</p>
           <h1 className="mt-1 font-serif text-4xl tracking-tight">Adapt a saved recipe</h1>
-          <p className="mt-2 text-muted">Chat uses your allergies, dietary rules, and pantry. Open a card to start.</p>
-        </header>
+        <p className="mt-2 text-muted">Start from a saved recipe. Pantry uses your kitchen settings and what you confirmed you have. It does not invent a new creator recipe.</p>
+      </header>
+        <form
+          className="mb-4 grid gap-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!recipeId) {
+              setError("Choose a saved recipe to adapt.");
+              return;
+            }
+            const query = new URLSearchParams({ adapt: "1" });
+            if (request.trim()) query.set("request", request.trim());
+            router.push(`/recipes/${recipeId}?${query.toString()}`);
+          }}
+        >
+          <label className="text-sm font-semibold" htmlFor="cook-request">
+            I want to make…
+          </label>
+          <input
+            id="cook-request"
+            value={request}
+            onChange={(event) => setRequest(event.target.value)}
+            placeholder="No cream, use what is in the fridge"
+            className="h-12 rounded-2xl bg-card px-3 ring-1 ring-black/10"
+          />
+          <select
+            aria-label="Saved recipe"
+            value={recipeId}
+            onChange={(event) => setRecipeId(event.target.value)}
+            className="h-12 rounded-2xl bg-card px-3 ring-1 ring-black/10"
+          >
+            <option value="">Choose a saved recipe</option>
+            {(recipes ?? []).map((recipe) => (
+              <option key={recipe.id} value={recipe.id}>
+                {recipe.title}
+              </option>
+            ))}
+          </select>
+          <button type="submit" className="h-12 rounded-2xl bg-herb font-semibold text-white">
+            Adapt this recipe
+          </button>
+        </form>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
         {error ? <p className="text-sm text-[#9a3412]">{error}</p> : null}
