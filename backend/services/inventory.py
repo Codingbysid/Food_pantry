@@ -733,7 +733,19 @@ def undo_cook(items: list[dict], events: list[dict], event_id: str, user_id: Opt
     return {"status": "applied", "event_id": event["id"], "items": items, "conflicts": []}
 
 
-def restock(existing: Optional[dict], incoming: dict, user_id: Optional[str] = None) -> tuple[str, Optional[dict]]:
+def _is_exact_row(row: dict) -> bool:
+    mode = (row.get("tracking_mode") or "").lower()
+    if mode == "exact":
+        return True
+    return mode in ("", None) and row.get("quantity") not in (None, "") and bool(row.get("unit"))
+
+
+def restock(
+    existing: Optional[dict],
+    incoming: dict,
+    user_id: Optional[str] = None,
+    allow_batch_merge: bool = False,
+) -> tuple[str, Optional[dict]]:
     """Add a purchase onto a compatible exact batch. Never overwrite a number with another number."""
     if existing is not None:
         require_owner(existing, user_id)
@@ -741,10 +753,17 @@ def restock(existing: Optional[dict], incoming: dict, user_id: Optional[str] = N
     if user_id and incoming_user and str(incoming_user) != str(user_id):
         raise PermissionError("That purchase belongs to someone else.")
     fields = stock_fields_from_input(incoming)
-    if existing is None or not same_batch(existing, incoming):
+    if existing is None:
         created = {"user_id": user_id, **incoming, **fields}
         return "insert", created
-    if existing.get("tracking_mode") == "exact" and fields["tracking_mode"] == "exact":
+    if not same_batch(existing, incoming):
+        same_storage = (existing.get("storage") or "pantry").strip().lower() == (
+            incoming.get("storage") or "pantry"
+        ).strip().lower()
+        if not (allow_batch_merge and same_storage):
+            created = {"user_id": user_id, **incoming, **fields}
+            return "insert", created
+    if _is_exact_row(existing) and fields["tracking_mode"] == "exact":
         try:
             amount, unit = add_amounts(existing["quantity"], existing["unit"], fields["quantity"], fields["unit"])
         except QuantityError:
@@ -757,14 +776,14 @@ def restock(existing: Optional[dict], incoming: dict, user_id: Optional[str] = N
             existing["stock_status"] = "enough"
         _sync_label(existing)
         return "add", existing
-    if existing.get("tracking_mode") != "exact" and fields["tracking_mode"] == "exact":
+    if not _is_exact_row(existing) and fields["tracking_mode"] == "exact":
         existing["quantity"] = fields["quantity"]
         existing["unit"] = fields["unit"]
         existing["tracking_mode"] = "exact"
         existing["stock_status"] = fields["stock_status"]
         _sync_label(existing)
         return "add", existing
-    if existing.get("tracking_mode") != "exact" and fields["tracking_mode"] != "exact":
+    if not _is_exact_row(existing) and fields["tracking_mode"] != "exact":
         existing["stock_status"] = fields["stock_status"]
         _sync_label(existing)
         return "add", existing

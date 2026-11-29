@@ -157,7 +157,7 @@ export function PantryScreen() {
     try {
       const parsed = await parseGroceries(text, photo);
       setDrafts(parsed.items.map(fromParsed));
-      setDestination(parsed.suggested_destination);
+      setDestination("pantry");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not read that.");
     } finally {
@@ -189,6 +189,7 @@ export function PantryScreen() {
         })),
       );
       setDrafts(null);
+      setDestination("pantry");
       setText("");
       setPhoto(null);
       await load("all");
@@ -597,11 +598,11 @@ export function PantryScreen() {
       </ul>
 
       {drafts ? (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/40 p-0 sm:items-center sm:p-6">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 p-0 sm:items-center sm:p-6">
           <div
             role="dialog"
             aria-labelledby="confirm-title"
-            className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-paper px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-4 sm:rounded-3xl"
+            className="max-h-[92dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-paper px-4 pb-0 pt-4 sm:rounded-3xl"
           >
             <h2 id="confirm-title" className="font-serif text-3xl">
               Check these items
@@ -750,10 +751,13 @@ export function PantryScreen() {
             >
               Add another
             </button>
-            <div className="mt-4 flex gap-2">
+            <div className="sticky bottom-0 -mx-4 mt-4 flex gap-2 border-t border-black/5 bg-paper/95 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 backdrop-blur-md">
               <button
                 type="button"
-                onClick={() => setDrafts(null)}
+                onClick={() => {
+                  setDrafts(null);
+                  setDestination("pantry");
+                }}
                 className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
               >
                 Cancel
@@ -772,7 +776,7 @@ export function PantryScreen() {
       ) : null}
 
       {staplesOpen ? (
-        <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/40 sm:items-center sm:p-6">
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 sm:items-center sm:p-6">
           <div
             role="dialog"
             aria-labelledby="staples-title"

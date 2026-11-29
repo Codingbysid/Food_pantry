@@ -178,11 +178,11 @@ export function FinishCooking({
   }
 
   return (
-    <div className="fixed inset-0 z-40 flex items-end justify-center bg-ink/40 sm:items-center sm:p-6">
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-ink/40 sm:items-center sm:p-6">
       <div
         role="dialog"
         aria-labelledby="finish-title"
-        className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-paper px-4 pb-[calc(1.25rem+env(safe-area-inset-bottom))] pt-4 sm:rounded-3xl"
+        className="max-h-[88dvh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-paper px-4 pb-0 pt-4 sm:rounded-3xl"
       >
         <h2 id="finish-title" className="font-serif text-3xl">
           Update ingredients used?
@@ -342,7 +342,7 @@ export function FinishCooking({
           </ul>
         ) : null}
 
-        <div className="mt-4 flex gap-2">
+        <div className="sticky bottom-0 -mx-4 mt-4 flex gap-2 border-t border-black/5 bg-paper/95 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 backdrop-blur-md">
           <button
             type="button"
             onClick={onClose}

@@ -150,7 +150,20 @@ def suggest_dishes_from_pantry(
     chat_history: list[ChatMessage],
 ) -> dict:
     history_text = "\n".join(f"{message.role.upper()}: {message.content}" for message in chat_history[-6:])
-    use_soon_items = [item.get("name") for item in pantry_items if item.get("use_soon") and item.get("name")]
+    use_soon_items = list(
+        dict.fromkeys(
+            item.get("name", "").strip()
+            for item in pantry_items
+            if item.get("use_soon")
+            and item.get("name")
+            and (item.get("stock_status") or "").lower() != "out"
+            and not (
+                item.get("tracking_mode") == "exact"
+                and item.get("quantity") not in (None, "")
+                and float(item.get("quantity")) <= 0
+            )
+        )
+    )
 
     prompt = f"""
 CONFIRMED PANTRY INVENTORY ({len(pantry_items)} items):

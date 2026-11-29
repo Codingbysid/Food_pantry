@@ -64,7 +64,7 @@ export function StockSheet({ item, mode, onClose, onSuccess }: Props) {
       <div
         role="dialog"
         aria-labelledby="stock-sheet-title"
-        className="w-full max-w-md rounded-t-3xl bg-paper px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-4 sm:rounded-3xl"
+        className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-paper px-4 pb-[calc(2rem+env(safe-area-inset-bottom))] pt-4 sm:rounded-3xl"
       >
         <div className="flex items-start justify-between gap-3">
           <h2 id="stock-sheet-title" className="font-serif text-2xl">

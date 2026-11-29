@@ -80,6 +80,7 @@ type PersistedDraft = {
   fallbackCaption: string;
   fallbackMessage: string;
   fallbackReason: string | null;
+  fallbackRequestId: string | null;
   recipe: ExtractedRecipe | null;
   rawCaption: string | null;
 };
@@ -109,6 +110,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
   const [entryKind, setEntryKind] = useState<EntryKind>("import");
   const [fallbackCaption, setFallbackCaption] = useState("");
   const [fallbackReason, setFallbackReason] = useState<string | null>(null);
+  const [fallbackRequestId, setFallbackRequestId] = useState<string | null>(null);
   const [fallbackMessage, setFallbackMessage] = useState(
     "Could not auto-extract Reel. Paste the caption or upload screenshots instead.",
   );
@@ -129,6 +131,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
         if (saved.fallbackCaption) setFallbackCaption(saved.fallbackCaption);
         if (saved.fallbackMessage) setFallbackMessage(saved.fallbackMessage);
         if (saved.fallbackReason) setFallbackReason(saved.fallbackReason);
+        if (saved.fallbackRequestId) setFallbackRequestId(saved.fallbackRequestId);
         if (saved.entryKind) setEntryKind(saved.entryKind);
         if (saved.phase === "editing" && saved.recipe) {
           setRecipe(saved.recipe);
@@ -156,6 +159,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
         fallbackCaption,
         fallbackMessage,
         fallbackReason,
+        fallbackRequestId,
         recipe,
         rawCaption,
       };
@@ -163,7 +167,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
     } catch {
       // Ignore storage quota errors
     }
-  }, [url, phase, entryKind, fallbackCaption, fallbackMessage, fallbackReason, recipe, rawCaption]);
+  }, [url, phase, entryKind, fallbackCaption, fallbackMessage, fallbackReason, fallbackRequestId, recipe, rawCaption]);
 
   // Step-by-step progress stages while extracting.
   useEffect(() => {
@@ -195,12 +199,14 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
           return;
         }
         setFallbackReason(result.fallback_reason ?? null);
+        setFallbackRequestId(result.request_id ?? null);
         setFallbackMessage(result.message);
         setPhase("fallback");
       })
       .catch((error: Error) => {
         if (cancelled) return;
         setFallbackReason("video_unavailable");
+        setFallbackRequestId(null);
         setFallbackMessage(error.message);
         setPhase("fallback");
       });
@@ -232,6 +238,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
       }
       if (result.status === "needs_fallback") {
         setFallbackReason(result.fallback_reason ?? "parse_failed");
+        setFallbackRequestId(result.request_id ?? null);
         setFallbackMessage(result.message);
       }
     } catch (error) {
@@ -269,6 +276,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
     setUrl("");
     setFallbackCaption("");
     setFallbackReason(null);
+    setFallbackRequestId(null);
     setRecipe(null);
     setRawCaption(null);
     setEntryKind("import");
@@ -332,6 +340,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
                 type="button"
                 onClick={() => {
                   setFallbackReason(null);
+                  setFallbackRequestId(null);
                   setFallbackMessage("Paste the caption, drop in screenshots, or both.");
                   setPhase("fallback");
                 }}
@@ -392,6 +401,7 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
           <FallbackIngest
             message={fallbackMessage}
             reason={fallbackReason}
+            requestId={fallbackRequestId}
             busy={fallbackBusy}
             initialCaption={fallbackCaption}
             onCaptionChange={setFallbackCaption}

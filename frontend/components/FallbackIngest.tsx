@@ -17,6 +17,7 @@ const REASON_LABELS: Record<string, string> = {
 export function FallbackIngest({
   message,
   reason,
+  requestId,
   busy,
   initialCaption = "",
   onCaptionChange,
@@ -26,6 +27,7 @@ export function FallbackIngest({
 }: {
   message: string;
   reason?: string | null;
+  requestId?: string | null;
   busy: boolean;
   initialCaption?: string;
   onCaptionChange?: (caption: string) => void;
@@ -249,6 +251,11 @@ export function FallbackIngest({
             </button>
           ) : null}
         </div>
+      ) : null}
+      {requestId ? (
+        <p className="mt-3 text-center font-mono text-[11px] text-muted/80">
+          Ref: {requestId.slice(0, 8)}
+        </p>
       ) : null}
     </form>
   );

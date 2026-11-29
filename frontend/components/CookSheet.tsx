@@ -174,7 +174,7 @@ export function CookSheet({
       <div
         role="dialog"
         aria-labelledby="cook-sheet-title"
-        className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-paper px-4 pb-[calc(1.5rem+env(safe-area-inset-bottom))] pt-4 sm:rounded-3xl"
+        className="max-h-[92dvh] w-full max-w-xl overflow-y-auto rounded-t-3xl bg-paper px-4 pb-0 pt-4 sm:rounded-3xl"
       >
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -458,7 +458,7 @@ export function CookSheet({
               })}
             </ul>
 
-            <div className="mt-4 flex gap-2">
+            <div className="sticky bottom-0 -mx-4 mt-4 flex gap-2 border-t border-black/5 bg-paper/95 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 backdrop-blur-md">
               <button
                 type="button"
                 onClick={onClose}
@@ -479,7 +479,7 @@ export function CookSheet({
         ) : null}
 
         {notice ? (
-          <div className="mt-4">
+          <div className="sticky bottom-0 -mx-4 mt-4 border-t border-black/5 bg-paper/95 px-4 pb-[calc(1rem+env(safe-area-inset-bottom))] pt-3 backdrop-blur-md">
             <button
               type="button"
               onClick={onClose}

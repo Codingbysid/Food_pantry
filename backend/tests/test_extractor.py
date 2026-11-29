@@ -205,6 +205,54 @@ class ExtractorTests(unittest.TestCase):
                 self.assertIn(f"status={status}", rendered)
                 self.assertNotIn(token, rendered)
 
+    def test_ingest_url_needs_fallback_includes_request_id_and_tightened_timeouts(self):
+        from types import SimpleNamespace
+        from fastapi.testclient import TestClient
+        import main
+        from services import extractor
+
+        self.assertEqual(extractor.APIFY_TIMEOUT_SECONDS, 20)
+        self.assertEqual(extractor._base_ydl_opts()["socket_timeout"], 10)
+        self.assertEqual(extractor._base_ydl_opts()["retries"], 1)
+
+        class _NoopTable:
+            def select(self, *_a, **_k):
+                return self
+
+            def or_(self, *_a, **_k):
+                return self
+
+            def execute(self):
+                return SimpleNamespace(data=[])
+
+        class _NoopSupabase:
+            def table(self, _name):
+                return _NoopTable()
+
+        client = TestClient(main.app)
+        with patch.object(
+            main,
+            "extract_recipe_from_reel",
+            return_value={
+                "status": "needs_fallback",
+                "needs_fallback": True,
+                "fallback_reason": "video_unavailable",
+                "error": "HTTP 403",
+                "message": "Could not auto-extract that Reel video.",
+            },
+        ), patch.object(main, "get_supabase", return_value=_NoopSupabase()):
+            resp = client.post(
+                "/api/recipes/ingest-url",
+                headers={"X-Request-Id": "req-reel-9988"},
+                json={"url": "https://www.instagram.com/reel/BlockedTest1/"},
+            )
+
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("X-Request-Id"), "req-reel-9988")
+        body = resp.json()
+        self.assertEqual(body["status"], "needs_fallback")
+        self.assertEqual(body["request_id"], "req-reel-9988")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -60,6 +60,7 @@ export type IngestResponse =
       status: "needs_fallback";
       needs_fallback?: boolean;
       fallback_reason?: string;
+      request_id?: string | null;
       error: string;
       message: string;
     };

@@ -140,7 +140,7 @@ def _normalize_source_url(url: str) -> str:
 
 
 @app.post("/api/recipes/ingest-url")
-def ingest_url(body: IngestUrlRequest, user_id: Optional[str] = Depends(get_current_user_id)):
+def ingest_url(body: IngestUrlRequest, request: Request, user_id: Optional[str] = Depends(get_current_user_id)):
     raw_url = body.url.strip()
     norm_url = _normalize_source_url(raw_url)
     norm_trimmed = norm_url.rstrip("/")
@@ -176,11 +176,15 @@ def ingest_url(body: IngestUrlRequest, user_id: Optional[str] = Depends(get_curr
         pass
 
     categories = body.user_categories or DEFAULT_CATEGORIES
-    return extract_recipe_from_reel(norm_url or raw_url, categories, body.fallback_caption)
+    result = extract_recipe_from_reel(norm_url or raw_url, categories, body.fallback_caption)
+    if isinstance(result, dict) and result.get("status") == "needs_fallback":
+        result = {**result, "request_id": _resolve_request_id(request)}
+    return result
 
 
 @app.post("/api/recipes/ingest-fallback")
 async def ingest_fallback(
+    request: Request,
     caption: Optional[str] = Form(None),
     user_categories: Optional[str] = Form(None),
     images: Optional[list[UploadFile]] = File(None),
@@ -192,7 +196,10 @@ async def ingest_fallback(
             continue
         payloads.append((data, image.content_type or "image/jpeg"))
 
-    return extract_recipe_from_fallback(caption, payloads, _categories_from_form(user_categories))
+    result = extract_recipe_from_fallback(caption, payloads, _categories_from_form(user_categories))
+    if isinstance(result, dict) and result.get("status") == "needs_fallback":
+        result = {**result, "request_id": _resolve_request_id(request)}
+    return result
 
 
 _META_RE = re.compile(r"^<!--pantry_meta:(\{.*?\})-->\n?", re.DOTALL)
@@ -548,8 +555,27 @@ def chat_endpoint(
             "total_time_minutes": total_t,
             "servings": adaptation.get("servings") or target_recipe.get("servings") or 2,
             "summary": adaptation.get("impact_summary") or "",
-            "matched_pantry_items": [item.get("name", "") for item in pantry if item.get("name")],
-            "use_soon_used": [item.get("name", "") for item in pantry if item.get("use_soon") and item.get("name")],
+            "matched_pantry_items": list(
+                dict.fromkeys(
+                    item.get("name", "").strip()
+                    for item in pantry
+                    if item.get("name") and (item.get("stock_status") or "").lower() != "out"
+                )
+            ),
+            "use_soon_used": list(
+                dict.fromkeys(
+                    item.get("name", "").strip()
+                    for item in pantry
+                    if item.get("use_soon")
+                    and item.get("name")
+                    and (item.get("stock_status") or "").lower() != "out"
+                    and not (
+                        item.get("tracking_mode") == "exact"
+                        and item.get("quantity") not in (None, "")
+                        and float(item.get("quantity")) <= 0
+                    )
+                )
+            ),
             "optional_swaps_or_missing": adaptation.get("missing_for_shopping_list") or [],
             "ingredients": adaptation.get("adapted_ingredients") or [],
             "steps": adaptation.get("adapted_steps") or [],
@@ -762,7 +788,12 @@ def confirm_groceries(body: BulkConfirmRequest, user_id: Optional[str] = Depends
                 incoming_mode=incoming["tracking_mode"],
                 incoming_unit=incoming.get("unit"),
             )
-            action, merged = restock(target, incoming, user_id=user_id)
+            action, merged = restock(
+                target,
+                incoming,
+                user_id=user_id,
+                allow_batch_merge=not bool(incoming.get("brand_variant")),
+            )
             if not user_id:
                 merged.pop("user_id", None)
             if action == "add" and target and target.get("id"):

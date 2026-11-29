@@ -140,7 +140,7 @@ export function RecipeDetail({
             )}
 
             {!isEditing ? (
-              <>
+              <div className="pb-24">
                 <div className="mt-4">
                   <QuantityCheck
                     recipeId={recipe.id}
@@ -151,7 +151,7 @@ export function RecipeDetail({
                   />
                 </div>
 
-                <div className="mt-4 mb-8 flex gap-2">
+                <div className="sticky bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-40 mt-4 mb-6 flex gap-2 rounded-2xl bg-paper/95 p-2 shadow-sm ring-1 ring-black/5 backdrop-blur-md">
                   <button
                     type="button"
                     onClick={() => setAdaptOpen(true)}
@@ -167,7 +167,7 @@ export function RecipeDetail({
                     Cook this dish
                   </button>
                 </div>
-              </>
+              </div>
             ) : null}
           </>
         ) : null}

@@ -240,7 +240,12 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest, user_id: Optiona
         else:
             target = None
         try:
-            action, result = restock(target, incoming, user_id=user_id)
+            action, result = restock(
+            target,
+            incoming,
+            user_id=user_id,
+            allow_batch_merge=not bool(incoming.get("brand_variant")),
+        )
         except QuantityError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         if not user_id:
@@ -286,6 +291,28 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest, user_id: Optiona
     }
 
 
+def _is_active_pantry_row(row: dict) -> bool:
+    status = (row.get("stock_status") or "").strip().lower()
+    if status != "out":
+        return True
+    qty = row.get("quantity")
+    try:
+        return qty not in (None, "") and float(qty) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _row_unit_family(row: dict) -> Optional[str]:
+    mode = (row.get("tracking_mode") or "").strip().lower()
+    is_exact = mode == "exact" or (mode in ("", None) and row.get("quantity") not in (None, "") and bool(row.get("unit")))
+    if not is_exact or not row.get("unit"):
+        return None
+    try:
+        return dimension(row["unit"])
+    except QuantityError:
+        return None
+
+
 def _pick_pantry_target(
     pantry_rows: list[dict],
     item_name: str,
@@ -297,13 +324,14 @@ def _pick_pantry_target(
     explicit_id: Optional[str] = None,
 ) -> Optional[dict]:
     pantry_by_id = {str(r["id"]): r for r in pantry_rows if r.get("id") is not None}
+    norm_storage = (storage or "pantry").strip().lower()
     brand_key = (brand or "").lower()
     exp_key = expiry_date or None
 
     if explicit_id and str(explicit_id) in pantry_by_id:
         cand = pantry_by_id[str(explicit_id)]
         if (
-            cand.get("storage") == storage
+            (cand.get("storage") or "pantry").strip().lower() == norm_storage
             and _clean_name(cand.get("brand_variant") or "").lower() == brand_key
             and (cand.get("expiry_date") or None) == exp_key
         ):
@@ -320,30 +348,38 @@ def _pick_pantry_target(
         cand
         for cand in pantry_rows
         if identity(cand.get("name") or "") == identity(item_name)
-        and (cand.get("storage") or "pantry") == storage
-        and _clean_name(cand.get("brand_variant") or "").lower() == brand_key
-        and (cand.get("expiry_date") or None) == exp_key
+        and (cand.get("storage") or "pantry").strip().lower() == norm_storage
     ]
     if not candidates:
         return None
 
+    exact_batch = [
+        cand
+        for cand in candidates
+        if _clean_name(cand.get("brand_variant") or "").lower() == brand_key
+        and (cand.get("expiry_date") or None) == exp_key
+    ]
+    ordered_exact_batch = sorted(exact_batch, key=lambda c: (0 if _is_active_pantry_row(c) else 1))
+
     if inc_family:
-        for cand in candidates:
-            if cand.get("tracking_mode") == "exact" and cand.get("unit"):
-                try:
-                    if dimension(cand["unit"]) == inc_family:
-                        return cand
-                except QuantityError:
-                    continue
-        for cand in candidates:
-            if cand.get("tracking_mode") != "exact":
+        for cand in ordered_exact_batch:
+            if _row_unit_family(cand) == inc_family:
+                return cand
+        # Merge into any unit-compatible active row in the same storage location when no conflicting brand was specified
+        if not brand_key:
+            ordered_all = sorted(candidates, key=lambda c: (0 if _is_active_pantry_row(c) else 1))
+            for cand in ordered_all:
+                if _row_unit_family(cand) == inc_family:
+                    return cand
+        for cand in ordered_exact_batch:
+            if _row_unit_family(cand) is None and (cand.get("tracking_mode") or "") != "exact":
                 return cand
         return None
 
-    for cand in candidates:
-        if cand.get("tracking_mode") != "exact":
+    for cand in ordered_exact_batch:
+        if _row_unit_family(cand) is None and (cand.get("tracking_mode") or "") != "exact":
             return cand
-    return candidates[0]
+    return ordered_exact_batch[0] if ordered_exact_batch else None
 
 
 @router.post("/shopping-list/transfer")
@@ -417,6 +453,9 @@ def transfer_shopping_items(body: ShoppingTransferRequest, user_id: Optional[str
         if target is not None and target.get("tracking_mode") != "exact" and incoming["tracking_mode"] == "exact":
             needs_approx_to_exact_upgrade = True
 
+        resolved_brand_for_rpc = brand if brand is not None else (target.get("brand_variant") if target else None)
+        resolved_expiry_for_rpc = expiry if expiry is not None else (target.get("expiry_date") if target else None)
+
         prepared_lines.append((s_row, incoming, target))  # type: ignore[arg-type]
         rpc_lines_payload.append(
             {
@@ -426,9 +465,9 @@ def transfer_shopping_items(body: ShoppingTransferRequest, user_id: Optional[str
                 "quantity": incoming["quantity"],
                 "unit": incoming["unit"],
                 "stock_status": incoming["stock_status"],
-                "brand_variant": brand,
+                "brand_variant": resolved_brand_for_rpc,
                 "storage": resolved_storage,
-                "expiry_date": expiry,
+                "expiry_date": resolved_expiry_for_rpc,
                 "use_soon": use_soon_flag,
                 "target_pantry_item_id": str(target["id"]) if target and target.get("id") else None,
             }
@@ -495,7 +534,12 @@ def transfer_shopping_items(body: ShoppingTransferRequest, user_id: Optional[str
             explicit_id=str(preselected_target["id"]) if preselected_target and preselected_target.get("id") else None,
         )
 
-        action, result = restock(target, incoming, user_id=user_id)
+        action, result = restock(
+            target,
+            incoming,
+            user_id=user_id,
+            allow_batch_merge=not bool(incoming.get("brand_variant")),
+        )
         if not user_id:
             result.pop("user_id", None)
         if action == "add" and target and target.get("id"):

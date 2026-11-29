@@ -265,6 +265,93 @@ class ShoppingMoveTests(unittest.TestCase):
         added_after_opt = [row["name"] for row in self.store.tables["shopping_list"]]
         self.assertEqual(added_after_opt, ["cherry tomatoes", "Ricotta"])
 
+    def test_transfer_milk_1l_merges_into_existing_1_25l_fridge_row(self):
+        self.store.tables["pantry_items"] = [
+            {
+                "id": "pantry-milk-existing",
+                "name": "Milk",
+                "tracking_mode": "exact",
+                "quantity": "1.25",
+                "unit": "L",
+                "stock_status": "enough",
+                "quantity_label": "1.25 L",
+                "storage": "fridge",
+                "brand_variant": "Whole",
+                "expiry_date": None,
+                "use_soon": True,
+            }
+        ]
+        self.store.tables["shopping_list"] = [
+            {
+                "id": "shop-milk-2",
+                "name": "milk",
+                "tracking_mode": "exact",
+                "quantity": "1",
+                "unit": "L",
+                "purchase_quantity": "1",
+                "purchase_unit": "L",
+                "quantity_label": "1 L",
+                "storage": "fridge",
+                "checked": True,
+            },
+            {
+                "id": "shop-milk-freezer",
+                "name": "milk",
+                "tracking_mode": "exact",
+                "quantity": "1",
+                "unit": "L",
+                "purchase_quantity": "1",
+                "purchase_unit": "L",
+                "quantity_label": "1 L",
+                "storage": "freezer",
+                "checked": True,
+            },
+        ]
+
+        # 1. Transferring milk 1 L to fridge merges into existing 1.25 L fridge row -> 1 row with 2.25 L
+        res_fridge = self.client.post(
+            "/api/shopping-list/transfer",
+            json={
+                "idempotency_key": "merge-milk-fridge-1",
+                "lines": [
+                    {
+                        "shopping_item_id": "shop-milk-2",
+                        "name": "milk",
+                        "tracking_mode": "exact",
+                        "quantity": "1",
+                        "unit": "L",
+                        "storage": "fridge",
+                    }
+                ],
+            },
+        )
+        self.assertEqual(res_fridge.status_code, 200, res_fridge.text)
+        fridge_rows = [r for r in self.store.tables["pantry_items"] if r.get("storage") == "fridge"]
+        self.assertEqual(len(fridge_rows), 1)
+        self.assertEqual(fridge_rows[0]["quantity"], "2.25")
+        self.assertEqual(fridge_rows[0]["unit"], "L")
+        self.assertEqual(fridge_rows[0]["quantity_label"], "2.25 L")
+
+        # 2. Transferring milk 1 L to freezer stays separate (different storage location)
+        res_freezer = self.client.post(
+            "/api/shopping-list/transfer",
+            json={
+                "idempotency_key": "merge-milk-freezer-1",
+                "lines": [
+                    {
+                        "shopping_item_id": "shop-milk-freezer",
+                        "name": "milk",
+                        "tracking_mode": "exact",
+                        "quantity": "1",
+                        "unit": "L",
+                        "storage": "freezer",
+                    }
+                ],
+            },
+        )
+        self.assertEqual(res_freezer.status_code, 200, res_freezer.text)
+        self.assertEqual(len(self.store.tables["pantry_items"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

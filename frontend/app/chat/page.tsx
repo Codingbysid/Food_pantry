@@ -72,7 +72,26 @@ export default function ChatPage() {
     scrollEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [thread.length, isSending]);
 
-  const useSoonCount = (pantryItems ?? []).filter((item) => item.use_soon).length;
+  const activePantryItems = (pantryItems ?? []).filter((item) => {
+    const status = (item.stock_status || "").toLowerCase();
+    if (status === "out") return false;
+    if (
+      item.tracking_mode === "exact" &&
+      item.quantity !== undefined &&
+      item.quantity !== null &&
+      item.quantity !== "" &&
+      Number(item.quantity) <= 0
+    ) {
+      return false;
+    }
+    return true;
+  });
+  const useSoonCount = new Set(
+    activePantryItems
+      .filter((item) => Boolean(item.use_soon))
+      .map((item) => item.name.trim().toLowerCase())
+      .filter(Boolean),
+  ).size;
   const hasSavedRecipes = (recipes?.length ?? 0) > 0;
 
   function switchMode(nextMode: ChatMode) {

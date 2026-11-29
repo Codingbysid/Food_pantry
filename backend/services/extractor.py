@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 
 MODEL_ID = "gemini-3.8-flash"
 DEFAULT_APIFY_ACTOR = "apify/instagram-scraper"
-APIFY_TIMEOUT_SECONDS = 40
+APIFY_TIMEOUT_SECONDS = 20
 
 DESKTOP_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -180,7 +180,7 @@ def _base_ydl_opts() -> dict:
     opts: dict = {
         "quiet": True,
         "no_warnings": True,
-        "socket_timeout": 12,
+        "socket_timeout": 10,
         "retries": 1,
         "http_headers": {
             "User-Agent": DESKTOP_USER_AGENT,
@@ -245,7 +245,7 @@ def fetch_instagram_og_metadata(url: str) -> tuple[str, str | None]:
             "Accept-Language": "en-US,en;q=0.9",
         },
     )
-    with urllib.request.urlopen(req, timeout=8) as resp:
+    with urllib.request.urlopen(req, timeout=6) as resp:
         raw_html = resp.read(262_144).decode("utf-8", errors="ignore")
 
     og_desc = _extract_meta_tag(raw_html, "og:description")
@@ -300,7 +300,7 @@ def fetch_apify_reel(url: str) -> dict:
     if not token:
         raise ApifyExtractError("unconfigured")
     actor = apify_actor_id()
-    endpoint = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
+    endpoint = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items?timeout={APIFY_TIMEOUT_SECONDS}"
     payload = json.dumps({"directUrls": [url], "resultsLimit": 1}).encode()
     request = urllib.request.Request(
         endpoint,
