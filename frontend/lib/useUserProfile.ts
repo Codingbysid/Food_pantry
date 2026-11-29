@@ -2,10 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { getProfile } from "./api";
-import { CATEGORIES } from "./categories";
+import { DEFAULT_CATEGORIES } from "./categories";
 import { PROFILE_UPDATED, type UserProfile } from "./profile";
 
-const FALLBACK_CATEGORIES = [...CATEGORIES];
+const FALLBACK_CATEGORIES = [...DEFAULT_CATEGORIES];
 
 export function useUserProfile() {
   const [profile, setProfile] = useState<UserProfile | null>(null);

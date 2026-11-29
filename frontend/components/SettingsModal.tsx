@@ -11,6 +11,16 @@ type TagField = "allergies" | "dietary_rules" | "custom_categories";
 
 const QUICK_ALLERGIES = ["Peanuts", "Tree nuts", "Dairy", "Eggs", "Gluten", "Soy", "Shellfish"];
 const QUICK_DIETARY = ["High protein", "Vegetarian", "Eggetarian", "No beef", "Low carb", "Dairy-free"];
+const QUICK_CATEGORIES = [
+  "Low carb",
+  "Air fryer",
+  "One-pot",
+  "Vegan",
+  "Gluten-free",
+  "Late night",
+  "Party / hosting",
+  "Soups & salads",
+];
 
 const EMPTY: UserProfile = {
   dietary_rules: [],
@@ -35,6 +45,7 @@ export function SettingsModal({
   const [dietInput, setDietInput] = useState("");
   const [categoryInput, setCategoryInput] = useState("");
   const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [userFullName, setUserFullName] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
@@ -64,7 +75,10 @@ export function SettingsModal({
       supabase.auth
         .getSession()
         .then(({ data }) => {
-          if (!cancelled) setUserEmail(data.session?.user?.email ?? null);
+          if (cancelled) return;
+          setUserEmail(data.session?.user?.email ?? null);
+          const rawName = data.session?.user?.user_metadata?.full_name;
+          setUserFullName(typeof rawName === "string" && rawName.trim() ? rawName.trim() : null);
         })
         .catch(() => undefined);
     }
@@ -219,23 +233,28 @@ export function SettingsModal({
               tone="neutral"
               values={profile.custom_categories}
               input={categoryInput}
-              placeholder="Add a category, such as meal prep"
-              suggestions={[]}
+              placeholder="Add a category, such as Air fryer"
+              suggestions={QUICK_CATEGORIES}
               onInput={setCategoryInput}
               onAdd={() => {
                 addTag("custom_categories", categoryInput);
                 setCategoryInput("");
               }}
               onRemove={(value) => removeTag("custom_categories", value)}
-              onSuggest={() => undefined}
+              onSuggest={(value) => addTag("custom_categories", value)}
             />
 
             <section className="space-y-3 border-t border-line pt-5">
               <h3 className="text-sm font-semibold uppercase tracking-wider text-muted">Account</h3>
-              {userEmail ? (
-                <p className="text-sm text-ink">
-                  Signed in as <span className="font-semibold">{userEmail}</span>
-                </p>
+              {userFullName || userEmail ? (
+                <div className="text-sm text-ink">
+                  {userFullName ? <p className="font-semibold text-base">{userFullName}</p> : null}
+                  {userEmail ? (
+                    <p className={userFullName ? "text-muted" : ""}>
+                      {userFullName ? userEmail : <>Signed in as <span className="font-semibold">{userEmail}</span></>}
+                    </p>
+                  ) : null}
+                </div>
               ) : null}
               <div className="flex flex-wrap gap-2">
                 <button

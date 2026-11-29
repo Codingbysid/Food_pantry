@@ -6,13 +6,73 @@ import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 
 type AuthMode = "signin" | "signup" | "forgot" | "recovery";
 
+type PasswordStrength = {
+  checks: { key: string; label: string; met: boolean }[];
+  score: number;
+  isAcceptable: boolean;
+  label: "Weak" | "Fair" | "Good" | "Strong";
+  barColor: string;
+  textColor: string;
+  missingLabels: string[];
+};
+
+function evaluatePassword(value: string): PasswordStrength {
+  const checks = [
+    { key: "length", label: "8+ characters", met: value.length >= 8 },
+    { key: "casing", label: "Upper & lowercase", met: /[a-z]/.test(value) && /[A-Z]/.test(value) },
+    { key: "number", label: "A number", met: /\d/.test(value) },
+    { key: "special", label: "A special character", met: /[^A-Za-z0-9]/.test(value) },
+  ];
+  const score = checks.filter((item) => item.met).length;
+  const isAcceptable = checks[0].met && score >= 3;
+  const label = score <= 1 ? "Weak" : score === 2 ? "Fair" : score === 3 ? "Good" : "Strong";
+  const barColor =
+    score <= 1 ? "bg-rose-500" : score === 2 ? "bg-amber-500" : score === 3 ? "bg-emerald-500" : "bg-emerald-600";
+  const textColor = score <= 1 ? "text-rose-700" : score === 2 ? "text-amber-700" : "text-emerald-700";
+  const missingLabels = checks.filter((item) => !item.met).map((item) => item.label);
+  return { checks, score, isAcceptable, label, barColor, textColor, missingLabels };
+}
+
+function PasswordStrengthMeter({ password }: { password: string }) {
+  const strength = evaluatePassword(password);
+  return (
+    <div className="mt-2 space-y-1.5">
+      <div className="flex items-center gap-2">
+        <div className="grid flex-1 grid-cols-4 gap-1.5" aria-hidden="true">
+          {[0, 1, 2, 3].map((idx) => (
+            <span
+              key={idx}
+              className={`h-1.5 rounded-full transition-colors ${
+                password.length > 0 && idx < strength.score ? strength.barColor : "bg-black/10"
+              }`}
+            />
+          ))}
+        </div>
+        {password.length > 0 ? (
+          <span className={`text-xs font-semibold ${strength.textColor}`}>{strength.label}</span>
+        ) : null}
+      </div>
+      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+        {strength.checks.map((item) => (
+          <span key={item.key} className={item.met ? "font-medium text-emerald-700" : "text-muted"}>
+            {item.met ? "✓" : "○"} {item.label}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function AuthGate({ children }: { children: React.ReactNode }) {
   const [checking, setChecking] = useState(isSupabaseConfigured);
   const [session, setSession] = useState<Session | null>(null);
   const [mode, setMode] = useState<AuthMode>("signin");
+  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -47,8 +107,11 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         setNotice("");
       } else if (event === "SIGNED_OUT") {
         setMode("signin");
+        setName("");
         setPassword("");
         setConfirmPassword("");
+        setShowPassword(false);
+        setShowConfirmPassword(false);
       }
       setChecking(false);
     });
@@ -63,8 +126,11 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     setMode(next);
     setError("");
     setNotice("");
+    setName("");
     setPassword("");
     setConfirmPassword("");
+    setShowPassword(false);
+    setShowConfirmPassword(false);
   }
 
   async function handleSignIn(event: React.FormEvent) {
@@ -89,8 +155,16 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   async function handleSignUp(event: React.FormEvent) {
     event.preventDefault();
-    if (password.length < 6) {
-      setError("Password must be at least 6 characters.");
+    const cleanName = name.trim();
+    if (cleanName.length < 2) {
+      setError("Please enter your name (at least 2 characters).");
+      return;
+    }
+    const strength = evaluatePassword(password);
+    if (!strength.isAcceptable) {
+      setError(
+        `Password needs at least 8 characters and 3 of 4 rules (missing: ${strength.missingLabels.join(", ")}).`,
+      );
       return;
     }
     setBusy(true);
@@ -101,6 +175,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
         email: email.trim(),
         password,
         options: {
+          data: { full_name: cleanName },
           emailRedirectTo: window.location.origin,
         },
       });
@@ -147,8 +222,11 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
   async function handleUpdatePassword(event: React.FormEvent) {
     event.preventDefault();
-    if (password.length < 6) {
-      setError("New password must be at least 6 characters.");
+    const strength = evaluatePassword(password);
+    if (!strength.isAcceptable) {
+      setError(
+        `Password needs at least 8 characters and 3 of 4 rules (missing: ${strength.missingLabels.join(", ")}).`,
+      );
       return;
     }
     if (password !== confirmPassword) {
@@ -166,6 +244,8 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
       }
       setPassword("");
       setConfirmPassword("");
+      setShowPassword(false);
+      setShowConfirmPassword(false);
       setMode("signin");
       if (window.location.search.includes("reset=1") || window.location.hash.includes("type=recovery")) {
         window.history.replaceState(null, "", window.location.pathname);
@@ -177,13 +257,9 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const emailInvalid = email.trim().length > 0 && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
-  const passwordTooShort = mode !== "signin" && mode !== "forgot" && password.length > 0 && password.length < 6;
-  const passwordsDiffer = mode === "recovery" && confirmPassword.length > 0 && password !== confirmPassword;
-
   if (checking) {
     return (
-      <main className="flex min-h-dvh items-center justify-center bg-[#FAF9F6] px-4">
+      <main className="flex min-h-dvh items-center justify-center px-4">
         <p className="text-muted">Checking your kitchen…</p>
       </main>
     );
@@ -204,53 +280,67 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
   }
 
   if (session && mode === "recovery") {
+    const recoveryStrength = evaluatePassword(password);
     return (
       <main className="flex min-h-dvh items-center justify-center px-4 py-10">
         <div className="w-full max-w-md rounded-3xl bg-card p-6 shadow-sm ring-1 ring-black/5">
           <p className="text-xs font-semibold uppercase tracking-wider text-herb">Account recovery</p>
           <h1 className="mt-1 font-serif text-3xl tracking-tight text-ink">Set a new password</h1>
-          <p className="mt-1 text-sm text-muted">Choose a new password for your Pantry account.</p>
+          <p className="mt-1 text-sm text-muted">Choose a strong password for your Pantry account.</p>
 
           <form onSubmit={handleUpdatePassword} className="mt-5 space-y-3">
             <div>
               <label htmlFor="recovery-password" className="block text-sm font-semibold text-ink">
                 New password
               </label>
-              <input
-                id="recovery-password"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="At least 6 characters"
-                aria-invalid={passwordTooShort}
-                className={`mt-1 h-12 w-full rounded-2xl bg-[#FAF9F6] px-3.5 outline-none ring-1 focus:ring-herb ${
-                  passwordTooShort ? "ring-[#9a3412]" : "ring-black/10"
-                }`}
-              />
-              {passwordTooShort ? <p className="mt-1 text-sm text-[#9a3412]">Use at least 6 characters.</p> : null}
+              <div className="relative mt-1">
+                <input
+                  id="recovery-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 8 characters"
+                  className="h-12 w-full rounded-2xl bg-paper pl-3.5 pr-16 ring-1 ring-black/10 outline-none focus:ring-herb"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute inset-y-0 right-2 flex items-center px-2 text-xs font-semibold text-muted hover:text-ink"
+                >
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+              <PasswordStrengthMeter password={password} />
             </div>
             <div>
               <label htmlFor="recovery-confirm" className="block text-sm font-semibold text-ink">
                 Confirm new password
               </label>
-              <input
-                id="recovery-confirm"
-                type="password"
-                autoComplete="new-password"
-                required
-                minLength={6}
-                value={confirmPassword}
-                onChange={(e) => setConfirmPassword(e.target.value)}
-                placeholder="Repeat new password"
-                aria-invalid={passwordsDiffer}
-                className={`mt-1 h-12 w-full rounded-2xl bg-[#FAF9F6] px-3.5 outline-none ring-1 focus:ring-herb ${
-                  passwordsDiffer ? "ring-[#9a3412]" : "ring-black/10"
-                }`}
-              />
-              {passwordsDiffer ? <p className="mt-1 text-sm text-[#9a3412]">Passwords do not match.</p> : null}
+              <div className="relative mt-1">
+                <input
+                  id="recovery-confirm"
+                  type={showConfirmPassword ? "text" : "password"}
+                  autoComplete="new-password"
+                  required
+                  minLength={8}
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  placeholder="Repeat new password"
+                  className="h-12 w-full rounded-2xl bg-paper pl-3.5 pr-16 ring-1 ring-black/10 outline-none focus:ring-herb"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowConfirmPassword((prev) => !prev)}
+                  aria-label={showConfirmPassword ? "Hide confirm password" : "Show confirm password"}
+                  className="absolute inset-y-0 right-2 flex items-center px-2 text-xs font-semibold text-muted hover:text-ink"
+                >
+                  {showConfirmPassword ? "Hide" : "Show"}
+                </button>
+              </div>
             </div>
 
             {error ? (
@@ -261,7 +351,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
             <button
               type="submit"
-              disabled={busy}
+              disabled={busy || !recoveryStrength.isAcceptable}
               className="h-12 w-full rounded-2xl bg-herb font-semibold text-white disabled:opacity-50"
             >
               {busy ? "Saving password…" : "Save new password"}
@@ -276,16 +366,20 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
     return <>{children}</>;
   }
 
+  const signupStrength = evaluatePassword(password);
+  const signupBlocked = mode === "signup" && (name.trim().length < 2 || !signupStrength.isAcceptable);
+
   return (
     <main className="flex min-h-dvh items-center justify-center px-4 py-10">
       <div className="w-full max-w-md rounded-3xl bg-card p-6 shadow-sm ring-1 ring-black/5">
         <header>
-          <p className="inline-flex rounded-full bg-stone-100 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-stone-900">
-            PantryChef
-          </p>
-          <h1 className="mt-3 font-serif text-4xl tracking-tight text-ink">Your kitchen, kept apart</h1>
+          <p className="font-serif text-[2.6rem] leading-none tracking-tight text-ink">Pantry</p>
           <p className="mt-2 text-base text-muted">
-            Save Instagram recipes. Cook with what&apos;s actually in your kitchen.
+            {mode === "signin"
+              ? "Sign in to open your recipes, pantry, and shopping list."
+              : mode === "signup"
+                ? "Create your personal kitchen account."
+                : "Enter your email to get a password reset link."}
           </p>
         </header>
 
@@ -316,6 +410,25 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
           onSubmit={mode === "signin" ? handleSignIn : mode === "signup" ? handleSignUp : handleForgotPassword}
           className="mt-5 space-y-3"
         >
+          {mode === "signup" ? (
+            <div>
+              <label htmlFor="auth-name" className="block text-sm font-semibold text-ink">
+                Name
+              </label>
+              <input
+                id="auth-name"
+                type="text"
+                autoComplete="name"
+                required
+                minLength={2}
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Your name"
+                className="mt-1 h-12 w-full rounded-2xl bg-paper px-3.5 ring-1 ring-black/10 outline-none focus:ring-herb"
+              />
+            </div>
+          ) : null}
+
           <div>
             <label htmlFor="auth-email" className="block text-sm font-semibold text-ink">
               Email
@@ -329,14 +442,8 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="you@example.com"
-              aria-invalid={emailInvalid}
-              className={`mt-1 h-12 w-full rounded-2xl bg-[#FAF9F6] px-3.5 outline-none ring-1 focus:ring-herb ${
-                emailInvalid ? "ring-[#9a3412]" : "ring-black/10"
-              }`}
+              className="mt-1 h-12 w-full rounded-2xl bg-paper px-3.5 ring-1 ring-black/10 outline-none focus:ring-herb"
             />
-            {emailInvalid ? (
-              <p className="mt-1 text-sm text-[#9a3412]">Enter a valid email address.</p>
-            ) : null}
           </div>
 
           {mode !== "forgot" ? (
@@ -344,23 +451,28 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
               <label htmlFor="auth-password" className="block text-sm font-semibold text-ink">
                 Password
               </label>
-              <input
-                id="auth-password"
-                type="password"
-                autoComplete={mode === "signin" ? "current-password" : "new-password"}
-                required
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder={mode === "signup" ? "At least 6 characters" : "Your password"}
-                aria-invalid={passwordTooShort}
-                className={`mt-1 h-12 w-full rounded-2xl bg-[#FAF9F6] px-3.5 outline-none ring-1 focus:ring-herb ${
-                  passwordTooShort ? "ring-[#9a3412]" : "ring-black/10"
-                }`}
-              />
-              {passwordTooShort ? (
-                <p className="mt-1 text-sm text-[#9a3412]">Use at least 6 characters.</p>
-              ) : null}
+              <div className="relative mt-1">
+                <input
+                  id="auth-password"
+                  type={showPassword ? "text" : "password"}
+                  autoComplete={mode === "signin" ? "current-password" : "new-password"}
+                  required
+                  minLength={mode === "signup" ? 8 : 6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder={mode === "signup" ? "At least 8 characters" : "Your password"}
+                  className="h-12 w-full rounded-2xl bg-paper pl-3.5 pr-16 ring-1 ring-black/10 outline-none focus:ring-herb"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? "Hide password" : "Show password"}
+                  className="absolute inset-y-0 right-2 flex items-center px-2 text-xs font-semibold text-muted hover:text-ink"
+                >
+                  {showPassword ? "Hide" : "Show"}
+                </button>
+              </div>
+              {mode === "signup" ? <PasswordStrengthMeter password={password} /> : null}
             </div>
           ) : null}
 
@@ -378,7 +490,7 @@ export function AuthGate({ children }: { children: React.ReactNode }) {
 
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || signupBlocked}
             className="h-12 w-full rounded-2xl bg-herb font-semibold text-white disabled:opacity-50"
           >
             {busy

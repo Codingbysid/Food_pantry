@@ -199,7 +199,8 @@ class AdaptationApiTests(unittest.TestCase):
         self.store.tables["user_profile"] = []
         created = self.client.get("/api/profile")
         self.assertEqual(created.status_code, 200)
-        self.assertEqual(created.json()["custom_categories"], ["High protein", "Quick dinners", "Indian", "Want to try"])
+        from routes_profile import DEFAULT_CATEGORIES
+        self.assertEqual(created.json()["custom_categories"], DEFAULT_CATEGORIES)
         self.assertEqual(len(self.store.tables["user_profile"]), 1)
 
     def test_post_cook_lowers_or_removes(self):

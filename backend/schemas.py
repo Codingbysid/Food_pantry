@@ -38,7 +38,21 @@ class ExtractedRecipe(BaseModel):
 
 class IngestUrlRequest(BaseModel):
     url: str
-    user_categories: list[str] = ["High protein", "Quick dinners", "Indian", "Want to try"]
+    user_categories: list[str] = Field(
+        default_factory=lambda: [
+            "High protein",
+            "Quick dinners",
+            "Meal prep",
+            "Indian",
+            "Indo-Chinese",
+            "Breakfast",
+            "Snacks",
+            "Vegetarian",
+            "Comfort food",
+            "Desserts",
+            "Want to try",
+        ]
+    )
     fallback_caption: Optional[str] = None
 
 

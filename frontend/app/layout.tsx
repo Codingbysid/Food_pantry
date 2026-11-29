@@ -48,6 +48,8 @@ export const viewport: Viewport = {
   viewportFit: "cover",
 };
 
+export const instant = false;
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className={`${sans.variable} ${serif.variable} h-full antialiased`} suppressHydrationWarning>

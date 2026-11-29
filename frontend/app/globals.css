@@ -47,6 +47,15 @@ select {
   -webkit-tap-highlight-color: transparent;
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 .kitchen-card {
   background: #ffffff;
   border: 1px solid color-mix(in srgb, #e7e5e4 80%, transparent);

@@ -6,7 +6,19 @@ from auth import get_current_user_id
 
 router = APIRouter()
 
-DEFAULT_CATEGORIES = ["High protein", "Quick dinners", "Indian", "Want to try"]
+DEFAULT_CATEGORIES = [
+    "High protein",
+    "Quick dinners",
+    "Meal prep",
+    "Indian",
+    "Indo-Chinese",
+    "Breakfast",
+    "Snacks",
+    "Vegetarian",
+    "Comfort food",
+    "Desserts",
+    "Want to try",
+]
 
 
 class UserProfileUpdate(BaseModel):

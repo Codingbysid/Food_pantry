@@ -20,12 +20,10 @@ from services.adapter import adapt_recipe_with_pantry
 from services.extractor import extract_recipe_from_fallback, extract_recipe_from_reel
 from services.pantry_parser import parse_grocery_input
 from services.recommender import rank_recipes_for_tonight
-from routes_profile import router as profile_router
+from routes_profile import DEFAULT_CATEGORIES, router as profile_router
 from routes_health import router as health_router
 
 load_dotenv(override=True)
-
-DEFAULT_CATEGORIES = ["High protein", "Quick dinners", "Indian", "Want to try"]
 
 app = FastAPI(title="Pantry API", version="0.1.0")
 app.include_router(health_router)

@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { confirmGroceries, tonightRecommendations } from "@/lib/api";
 import type { Recommendation, TonightBuckets } from "@/lib/adapt";
 import type { PantryDraft } from "@/lib/pantry";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { HomeTabs } from "./HomeTabs";
 import { SkeletonCard } from "./SkeletonCard";
@@ -67,8 +68,27 @@ export function TonightScreen() {
   const [error, setError] = useState("");
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
   const [addingId, setAddingId] = useState("");
+  const [firstName, setFirstName] = useState<string | null>(null);
   const { customCategories } = useUserProfile();
   const activeTag = tag !== "All" && !customCategories.includes(tag) ? "All" : tag;
+
+  useEffect(() => {
+    if (!isSupabaseConfigured) return;
+    let cancelled = false;
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (cancelled) return;
+        const rawName = data.session?.user?.user_metadata?.full_name;
+        if (typeof rawName === "string" && rawName.trim()) {
+          setFirstName(rawName.trim().split(/\s+/)[0]);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -121,6 +141,7 @@ export function TonightScreen() {
       <Brand />
       <HomeTabs view="tonight" />
       <header className="mb-5">
+        {firstName ? <p className="mb-0.5 text-sm font-semibold text-herb">Hi, {firstName}</p> : null}
         <p className="text-sm font-semibold uppercase tracking-wider text-muted">Saved recipes first</p>
         <h1 className="mt-1 font-serif text-4xl tracking-tight">What can I cook tonight?</h1>
         <p className="mt-2 text-muted">{`${pantryCount} pantry ${pantryCount === 1 ? "item" : "items"} on hand.`}</p>
@@ -132,7 +153,7 @@ export function TonightScreen() {
         </Link>
       </div>
 
-      <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
+      <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1 no-scrollbar">
         {["All", ...customCategories].map((item) => (
           <button
             key={item}
@@ -152,7 +173,7 @@ export function TonightScreen() {
         ))}
       </div>
 
-      <div className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none]">
+      <div className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1 no-scrollbar">
         <button
           type="button"
           aria-pressed={section === "all"}
