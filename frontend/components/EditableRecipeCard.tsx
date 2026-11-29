@@ -235,13 +235,22 @@ export function EditableRecipeCard({
               className={`${fieldClass} mt-1`}
             />
           </label>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-3">
             <label className="block">
               <span className="text-sm font-semibold text-muted">Prep (min)</span>
               <input
                 inputMode="numeric"
                 value={recipe.prep_time_minutes ?? ""}
                 onChange={(event) => patch({ prep_time_minutes: parseOptionalInt(event.target.value) })}
+                className={`${fieldClass} mt-1`}
+              />
+            </label>
+            <label className="block">
+              <span className="text-sm font-semibold text-muted">Cook (min)</span>
+              <input
+                inputMode="numeric"
+                value={recipe.cook_time_minutes ?? ""}
+                onChange={(event) => patch({ cook_time_minutes: parseOptionalInt(event.target.value) })}
                 className={`${fieldClass} mt-1`}
               />
             </label>

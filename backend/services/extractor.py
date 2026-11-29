@@ -42,6 +42,7 @@ STRICT RULES:
 5. Set `extraction_status` to "needs_review" if `missing_fields` is non-empty, otherwise "complete".
 6. Classify every ingredient's `role`: "core" (essential to the dish), "flexible" (can be swapped), or "garnish" (optional finish).
 7. Map `tags` to the user's preferred categories when applicable.
+8. Set `prep_time_minutes` (active prep) and `cook_time_minutes` (cooking/simmering/baking) separately, plus `total_time_minutes = prep_time_minutes + cook_time_minutes`. Always populate `timing_minutes` on steps that mention cooking durations.
 """
 
 

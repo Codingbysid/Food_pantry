@@ -19,6 +19,8 @@ export type ExtractedRecipe = {
   title: string;
   creator_handle: string | null;
   prep_time_minutes: number | null;
+  cook_time_minutes?: number | null;
+  total_time_minutes?: number | null;
   servings: number | null;
   ingredients: Ingredient[];
   steps: RecipeStep[];

@@ -8,13 +8,21 @@ restore an old snapshot over later purchases.
 from typing import Optional
 from uuid import uuid4
 
-from services.identity import family_swap, identity, is_non_purchasable, is_optional_ingredient, matching_items
+from services.identity import (
+    family_matching_items,
+    identity,
+    is_non_purchasable,
+    is_optional_ingredient,
+    matching_items,
+)
 from services.quantity import (
     QuantityError,
     add_amounts,
     assess_stock,
     display_stock,
     format_decimal,
+    has_incompatible_measured_unit,
+    is_unspecified_quantity,
     parse_recipe_amount,
     same_batch,
     scale_amount,
@@ -122,6 +130,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "role": ingredient.get("role") or "core",
                 "required": None,
                 "unparsed": False,
+                "is_unspecified": False,
                 "has_unconvertible_unit": False,
                 "scaled": False,
             }
@@ -130,10 +139,12 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
         slot = totals[key]
         if required is None:
             slot["unparsed"] = True
-            raw_unit = (ingredient.get("unit") or "").strip()
-            raw_qty = "" if ingredient.get("quantity") is None else str(ingredient.get("quantity")).strip()
-            if raw_unit or any(ch.isalpha() for ch in raw_qty):
+            raw_qty = ingredient.get("quantity")
+            raw_unit = ingredient.get("unit")
+            if has_incompatible_measured_unit(raw_qty, raw_unit):
                 slot["has_unconvertible_unit"] = True
+            elif is_unspecified_quantity(raw_qty, raw_unit):
+                slot["is_unspecified"] = True
             continue
         if slot["required"] is None:
             slot["required"] = required
@@ -172,6 +183,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                     "scaled": slot["scaled"] and not slot["unparsed"],
                     "unit_mismatch": False,
                     "unknown_quantity": False,
+                    "unspecified_quantity": False,
                     "warnings": [],
                     "current_stock": "Tap / cooking liquid",
                     "projected_quantity": None,
@@ -187,12 +199,26 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
             continue
 
         owned = matching_items(slot["name"], visible)
+        swap_item = None
+        eval_rows = owned
+        if not owned:
+            swap_candidates = [
+                row
+                for row in family_matching_items(slot["name"], visible)
+                if (row.get("stock_status") or "").lower() != "out"
+                and not (row.get("tracking_mode") == "exact" and str(row.get("quantity")) in {"0", "0.0"})
+            ]
+            if swap_candidates:
+                eval_rows = swap_candidates
+                swap_item = swap_candidates[0]
+
         if slot["unparsed"]:
-            assessment = assess_stock(None, owned)
+            assessment = assess_stock(None, eval_rows)
         else:
-            assessment = assess_stock(slot["required"], owned)
+            assessment = assess_stock(slot["required"], eval_rows)
         batch = assessment.get("batch")
-        swap_item = None if owned else family_swap(slot["name"], visible)
+        if not owned and batch is not None:
+            swap_item = batch
         batch_mode = None
         avail_q = None
         avail_u = None
@@ -211,17 +237,27 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
 
         unit_mismatch = bool(assessment.get("unit_mismatch"))
         unknown_quantity = bool(assessment.get("unknown_quantity"))
+        unspecified_quantity = False
         line_state = assessment["state"]
+        detail = assessment["detail"]
 
         if batch and batch_mode == "exact" and slot["unparsed"] and slot["has_unconvertible_unit"]:
             unit_mismatch = True
             line_state = "unit_mismatch"
+        elif batch and slot["unparsed"] and not slot["has_unconvertible_unit"] and slot["is_unspecified"]:
+            unit_mismatch = False
+            unspecified_quantity = True
+            unknown_quantity = True
+            line_state = "unspecified_quantity"
+            detail = "Confirm amount used (recipe amount is to taste or unspecified)."
         elif batch and batch_mode != "exact":
             unknown_quantity = True
 
         warnings: list[str] = []
         if unit_mismatch:
             warnings.append("unit_mismatch")
+        if unspecified_quantity:
+            warnings.append("unspecified_quantity")
         if unknown_quantity:
             warnings.append("unknown_quantity")
 
@@ -232,7 +268,9 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
             projected_stock = f"Swap with {swap_item.get('name')}" if swap_item else "Not in pantry"
         elif batch_mode == "exact" and avail_q is not None and avail_u:
             current_stock = f"{avail_q} {avail_u}"
-            if not unit_mismatch and required is not None:
+            if unspecified_quantity:
+                projected_stock = "Confirm amount used"
+            elif not unit_mismatch and required is not None:
                 try:
                     projected_q, projected_u = subtract_amounts(avail_q, avail_u, required[0], required[1])
                     projected_stock = (
@@ -256,7 +294,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 if raw_status in {"enough", "low"}
                 else ((batch.get("quantity_label") or "").strip() or "Unknown")
             )
-            projected_stock = "Choose status after cooking"
+            projected_stock = "Confirm amount used" if unspecified_quantity else "Choose status after cooking"
 
         default_selected = line_state in {"missing", "short"} and not is_optional and not bool(swap_item)
 
@@ -265,7 +303,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "ingredient": slot["name"],
                 "role": slot["role"],
                 "state": line_state,
-                "detail": assessment["detail"],
+                "detail": detail,
                 "required_quantity": None if not required else required[0],
                 "required_unit": None if not required else required[1],
                 "pantry_item_id": None if not batch else batch.get("id"),
@@ -278,6 +316,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "scaled": slot["scaled"] and not slot["unparsed"],
                 "unit_mismatch": unit_mismatch,
                 "unknown_quantity": unknown_quantity,
+                "unspecified_quantity": unspecified_quantity,
                 "warnings": warnings,
                 "current_stock": current_stock,
                 "projected_quantity": projected_q,

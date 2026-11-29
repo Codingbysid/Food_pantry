@@ -97,7 +97,23 @@ def identity(name: str) -> str:
     singular = _singularize_phrase(text)
     if singular in aliases:
         return aliases[singular]
-    # Also support trailing 'ies' -> 'i' legacy alias edge case (e.g. zucchini/spaghetti already safe)
+
+    # Resolve compound "<specific_shape> <generic_parent>" (e.g., "rigatoni pasta" -> "rigatoni")
+    families = tables.get("families") or {}
+    for parent, members in families.items():
+        parent_norm = _singularize_phrase(normalize_name(parent))
+        member_norms = {_singularize_phrase(normalize_name(m)) for m in members}
+        if singular in member_norms:
+            return aliases.get(singular, singular)
+        if singular.endswith(f" {parent_norm}"):
+            prefix = singular[: -len(parent_norm) - 1].strip()
+            if prefix in member_norms:
+                return aliases.get(prefix, prefix)
+        if singular.startswith(f"{parent_norm} "):
+            suffix = singular[len(parent_norm) + 1 :].strip()
+            if suffix in member_norms:
+                return aliases.get(suffix, suffix)
+
     return singular
 
 
@@ -136,25 +152,33 @@ def matching_items(name: str, pantry_items: list[dict]) -> list[dict]:
     return [item for item in pantry_items if same_identity(name, item.get("name") or "")]
 
 
-def family_swap(name: str, pantry_items: list[dict]) -> dict | None:
-    """Return a pantry item in the same ingredient family (e.g., generic 'pasta' for 'rigatoni')."""
+def family_matching_items(name: str, pantry_items: list[dict]) -> list[dict]:
+    """Return pantry items belonging to the same ingredient family (e.g., 'pasta' for 'rigatoni pasta')."""
     target = identity(name)
     if not target:
-        return None
+        return []
     families = _tables().get("families") or {}
+    matched_rows: list[dict] = []
+    seen_ids: set[int] = set()
     for parent, members in families.items():
         parent_id = identity(parent)
         member_ids = [identity(m) for m in members]
         all_ids = [parent_id, *member_ids]
         if target not in all_ids:
             continue
-        # Prefer generic parent first when recipe asks for a specific variant; otherwise check siblings.
         candidates = [c for c in all_ids if c and c != target]
         for candidate in candidates:
-            found = matching_items(candidate, pantry_items)
-            if found:
-                return found[0]
-    return None
+            for item in matching_items(candidate, pantry_items):
+                if id(item) not in seen_ids:
+                    seen_ids.add(id(item))
+                    matched_rows.append(item)
+    return matched_rows
+
+
+def family_swap(name: str, pantry_items: list[dict]) -> dict | None:
+    """Return a pantry item in the same ingredient family (e.g., generic 'pasta' for 'rigatoni')."""
+    matches = family_matching_items(name, pantry_items)
+    return matches[0] if matches else None
 
 
 def available_swap(name: str, pantry_items: list[dict]) -> dict | None:

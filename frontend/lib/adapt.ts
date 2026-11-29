@@ -20,6 +20,8 @@ export type AdaptationDiff = {
   adapted_title: string;
   servings: number | null;
   prep_time_minutes: number | null;
+  cook_time_minutes?: number | null;
+  total_time_minutes?: number | null;
   ingredient_changes: IngredientChange[];
   step_changes: StepChange[];
   adapted_ingredients: Ingredient[];
@@ -55,6 +57,8 @@ export type SuggestionSourceType = "ai_suggestion" | "saved_recipe";
 export type PantryDishSuggestion = {
   title: string;
   prep_time_minutes: number | null;
+  cook_time_minutes?: number | null;
+  total_time_minutes?: number | null;
   servings: number;
   summary: string;
   matched_pantry_items: string[];
@@ -85,6 +89,8 @@ export type Recommendation = {
   title: string;
   creator_handle: string | null;
   prep_time_minutes: number | null;
+  cook_time_minutes?: number | null;
+  total_time_minutes?: number | null;
   servings: number | null;
   tags: string[];
   bucket: "ready_to_cook" | "works_with_swap" | "almost_there" | "needs_adaptation" | "check_quantities" | "unresolved" | "use_these_first";

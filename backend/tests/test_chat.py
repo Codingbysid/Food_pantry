@@ -253,6 +253,48 @@ class DualModeChatTests(unittest.TestCase):
         )
         self.assertEqual(parsed.assistant_reply, "Try pasta!")
 
+    def test_recipe_time_breakdown_and_total_never_undercount_step_durations(self):
+        from schemas import ExtractedRecipe, Ingredient, RecipeStep
+        from schemas_adapt import PantryDishSuggestion
+        from services.recipe_time import reconcile_recipe_times
+
+        # Chicken & rice dish where AI underestimated cook_time_minutes=5 despite 25m+8m steps
+        suggestion = PantryDishSuggestion(
+            title="Garlic Butter Chicken & Rice",
+            prep_time_minutes=10,
+            cook_time_minutes=5,
+            servings=2,
+            summary="One-pot chicken and rice",
+            ingredients=[Ingredient(name="chicken", quantity="300", unit="g", role="core")],
+            steps=[
+                RecipeStep(step_number=1, instruction="Sear the chicken for 8 minutes.", timing_minutes=8),
+                RecipeStep(step_number=2, instruction="Add rice and broth, cover and simmer for 25 minutes.", timing_minutes=None),
+            ],
+        )
+        self.assertEqual(suggestion.prep_time_minutes, 10)
+        self.assertGreaterEqual(suggestion.cook_time_minutes, 23)
+        self.assertEqual(
+            suggestion.total_time_minutes,
+            suggestion.prep_time_minutes + suggestion.cook_time_minutes,
+        )
+        self.assertGreaterEqual(suggestion.total_time_minutes, 33)
+
+        extracted = ExtractedRecipe(
+            title="Baked Ziti",
+            prep_time_minutes=15,
+            cook_time_minutes=20,
+            servings=4,
+            ingredients=[],
+            steps=[RecipeStep(step_number=1, instruction="Bake for 20 minutes.", timing_minutes=20)],
+            extraction_status="complete",
+            missing_fields=[],
+        )
+        self.assertEqual(extracted.total_time_minutes, 35)
+        self.assertEqual(
+            reconcile_recipe_times(10, None, [{"instruction": "Simmer for 20-25 minutes.", "timing_minutes": None}]),
+            (10, 25, 35),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

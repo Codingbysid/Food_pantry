@@ -26,6 +26,7 @@ STRICT RULES:
 4. DIETARY & ALLERGY SAFETY: Respect `dietary_rules` and `allergies` strictly. Never assume an unverified packaged brand is allergen-free; add a note to `allergy_warnings` when label verification is needed.
 5. HONEST ATTRIBUTION: Always set `source_type` to `"ai_suggestion"`. Never pretend these are imported creator Reel recipes.
 6. COMPLETE COOKABLE STEPS: Provide realistic `ingredients` (with `quantity`, `unit`, and `role`) and step-by-step `steps` with `timing_minutes` where helpful.
+7. ACCURATE PREP VS COOK TIME: Set `prep_time_minutes` to active chopping/mixing prep time and `cook_time_minutes` to the actual cooking/simmering/baking time (must be >= the sum of step cooking durations, e.g. rice + chicken takes ~25-35 min to cook, never report 15 min total if steps take 30+ min). Set `total_time_minutes = prep_time_minutes + cook_time_minutes`.
 """
 
 ADAPT_SYSTEM_PROMPT = """
@@ -40,6 +41,7 @@ STRICT RULES:
 6. COMPLETE OUTPUT: Always return both the structured diff (`ingredient_changes`, `step_changes`) AND the full ready-to-cook `adapted_ingredients` and `adapted_steps`.
 7. Do not invent quantities the original recipe and the user did not provide. If a quantity is unknown, leave it null.
 8. If a current adapted recipe is provided, treat it as the recipe you are changing. Keep earlier swaps and step edits unless the user asks to undo them. If clarifying_question is set, the result is a draft, not a finished cook.
+9. ACCURATE TIME BREAKDOWN: Report `prep_time_minutes` (active prep) and `cook_time_minutes` (active cooking/baking/simmering) separately so `total_time_minutes = prep_time_minutes + cook_time_minutes` reflects all step timings accurately.
 """
 
 

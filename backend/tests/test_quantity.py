@@ -8,7 +8,9 @@ from services.quantity import (
     canonical_unit,
     dimension,
     from_base,
+    has_incompatible_measured_unit,
     interpret_label,
+    is_unspecified_quantity,
     packages_to_remaining,
     parse_recipe_amount,
     scale_amount,
@@ -278,6 +280,23 @@ class QuantityArithmeticTests(unittest.TestCase):
             "low_stock_unit": "g",
         })
         self.assertEqual(fields_low["stock_status"], "low")
+
+    def test_qualitative_and_unspecified_quantities_are_not_incompatible_measured_units(self):
+        for qty, unit in (
+            ("to taste", None),
+            ("a pinch", None),
+            ("2", "pinches"),
+            ("as needed", None),
+            ("a splash", None),
+            ("dash", None),
+            ("handful", None),
+            (None, None),
+        ):
+            self.assertTrue(is_unspecified_quantity(qty, unit), f"Expected unspecified for {qty!r}, {unit!r}")
+            self.assertFalse(has_incompatible_measured_unit(qty, unit))
+
+        self.assertFalse(is_unspecified_quantity("8", "oz"))
+        self.assertTrue(has_incompatible_measured_unit("8", "oz"))
 
 
 if __name__ == "__main__":

@@ -460,6 +460,75 @@ class InventoryServiceTests(unittest.TestCase):
         self.assertEqual(pantry[0]["quantity"], "470")
         self.assertEqual(pantry[0]["unit"], "ml")
 
+    def test_salt_to_taste_returns_unspecified_quantity_not_unit_mismatch_while_g_vs_ml_mismatches(self):
+        pantry = [
+            {
+                "id": "p-salt",
+                "user_id": "u-cook-1",
+                "name": "salt",
+                "tracking_mode": "exact",
+                "quantity": "50",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "50 g",
+            },
+            {
+                "id": "p-butter",
+                "user_id": "u-cook-1",
+                "name": "butter",
+                "tracking_mode": "exact",
+                "quantity": "50",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "50 g",
+            },
+        ]
+        ingredients = [
+            {"name": "salt", "quantity": "to taste", "unit": None, "role": "flexible"},
+            {"name": "pepper", "quantity": "a pinch", "unit": None, "role": "flexible"},
+            {"name": "butter", "quantity": "50", "unit": "ml", "role": "core"},
+        ]
+        plan = plan_meal(ingredients, pantry, recipe_servings=2, chosen_servings=2, user_id="u-cook-1")
+
+        salt_line = next(l for l in plan["lines"] if l["ingredient"] == "salt")
+        self.assertEqual(salt_line["state"], "unspecified_quantity")
+        self.assertTrue(salt_line["unspecified_quantity"])
+        self.assertTrue(salt_line["unknown_quantity"])
+        self.assertFalse(salt_line["unit_mismatch"])
+        self.assertIn("unspecified_quantity", salt_line["warnings"])
+
+        butter_line = next(l for l in plan["lines"] if l["ingredient"] == "butter")
+        self.assertEqual(butter_line["state"], "unit_mismatch")
+        self.assertTrue(butter_line["unit_mismatch"])
+        self.assertFalse(butter_line["unspecified_quantity"])
+
+    def test_plan_meal_matches_rigatoni_pasta_with_500g_generic_pasta(self):
+        pantry = [
+            {
+                "id": "p-pasta",
+                "user_id": "u-cook-1",
+                "name": "pasta",
+                "tracking_mode": "exact",
+                "quantity": "500",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "500 g",
+            }
+        ]
+        plan = plan_meal(
+            [{"name": "rigatoni pasta", "quantity": "200", "unit": "g", "role": "core"}],
+            pantry,
+            recipe_servings=2,
+            chosen_servings=2,
+            user_id="u-cook-1",
+        )
+        line = plan["lines"][0]
+        self.assertEqual(line["state"], "enough")
+        self.assertEqual(line["swap_with"], "pasta")
+        self.assertEqual(line["pantry_item_id"], "p-pasta")
+        self.assertEqual(line["projected_quantity"], "300")
+        self.assertFalse(line["default_selected_for_shopping"])
+
 
 if __name__ == "__main__":
     unittest.main()

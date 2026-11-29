@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 import { confirmGroceries, tonightRecommendations } from "@/lib/api";
 import type { Recommendation, TonightBuckets } from "@/lib/adapt";
 import { isNonPurchasableItem, type PantryDraft } from "@/lib/pantry";
+import { formatRecipeTime } from "@/lib/time";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { HomeTabs } from "./HomeTabs";
@@ -282,7 +283,7 @@ function RecommendationCard({
           ) : null}
           <h3 className="mt-2 text-xl font-semibold leading-tight text-stone-900">{recipe.title}</h3>
           <p className="mt-1 text-sm text-muted">
-            {recipe.prep_time_minutes ? `${recipe.prep_time_minutes} min` : "Time not listed"}
+            {formatRecipeTime(recipe) || "Time not listed"}
             {recipe.is_use_soon_priority ? " · Use soon" : ""}
           </p>
           <p className="mt-2 text-sm">{summary}</p>

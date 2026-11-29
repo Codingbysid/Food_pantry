@@ -9,6 +9,7 @@ import type { Ingredient, RecipeStep, SavedRecipe } from "@/lib/types";
 import { AdaptDrawer } from "./AdaptDrawer";
 import { CookSheet } from "./CookSheet";
 import { EditableRecipeCard } from "./EditableRecipeCard";
+import { formatRecipeTime } from "@/lib/time";
 import { QuantityCheck } from "./QuantityCheck";
 import { RecipeReader } from "./RecipeReader";
 import { Shell } from "./Shell";
@@ -201,10 +202,15 @@ export function RecipeDetail({
 function AdaptedCookView({ adaptation }: { adaptation: SavedAdaptation }) {
   const ingredients = adaptation.adapted_ingredients ?? [];
   const steps = adaptation.adapted_steps ?? [];
+  const timeText = formatRecipeTime(adaptation.diff_payload ?? adaptation);
   return (
     <article className="rounded-3xl bg-card p-4 ring-1 ring-black/5">
       <p className="text-xs font-semibold uppercase tracking-wider text-herb">Saved version</p>
       <h1 className="mt-1 font-serif text-4xl tracking-tight">{adaptation.adapted_title}</h1>
+      <div className="mt-2 flex flex-wrap gap-3 text-sm text-muted">
+        {timeText ? <span>⏱ {timeText}</span> : null}
+        {adaptation.servings ? <span>{adaptation.servings} servings</span> : null}
+      </div>
       <p className="mt-2 text-sm text-muted">The original card is unchanged.</p>
       <p className="mt-3 text-sm">{adaptation.diff_payload?.impact_summary}</p>
       <h2 className="mt-5 text-sm font-semibold uppercase tracking-wider text-muted">Ingredients</h2>

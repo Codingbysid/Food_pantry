@@ -509,6 +509,78 @@ _UNCONVERTED_UNIT_WORDS = {
     "bunches",
 }
 
+UNSPECIFIED_WORDS = {
+    "to taste",
+    "taste",
+    "a pinch",
+    "pinch",
+    "pinches",
+    "as needed",
+    "if needed",
+    "a splash",
+    "splash",
+    "splashes",
+    "a dash",
+    "dash",
+    "dashes",
+    "a handful",
+    "handful",
+    "handfuls",
+    "a drizzle",
+    "drizzle",
+    "some",
+    "optional",
+    "for garnish",
+    "to garnish",
+    "for serving",
+    "to serve",
+    "for frying",
+    "for dusting",
+    "for greasing",
+}
+
+_UNSPECIFIED_UNIT_TOKENS = {
+    "pinch",
+    "pinches",
+    "dash",
+    "dashes",
+    "splash",
+    "splashes",
+    "handful",
+    "handfuls",
+    "drizzle",
+    "taste",
+}
+
+
+def is_unspecified_quantity(quantity, unit: Optional[str] = None) -> bool:
+    """Return True when a recipe amount is qualitative ('to taste', 'pinch', etc.) or empty."""
+    qty_text = "" if quantity is None else str(quantity).strip()
+    unit_text = (unit or "").strip()
+    if not qty_text and not unit_text:
+        return True
+    combined = " ".join(f"{qty_text} {unit_text}".lower().split())
+    if combined in UNSPECIFIED_WORDS:
+        return True
+    if any(tok in _UNSPECIFIED_UNIT_TOKENS for tok in combined.split()):
+        return True
+    if not any(ch.isdigit() for ch in combined):
+        return True
+    return False
+
+
+def has_incompatible_measured_unit(quantity, unit: Optional[str] = None) -> bool:
+    """Return True only when an explicit numeric amount has an unconvertible measured unit."""
+    if is_unspecified_quantity(quantity, unit):
+        return False
+    qty_text = "" if quantity is None else str(quantity).strip()
+    unit_text = (unit or "").strip()
+    combined = " ".join(f"{qty_text} {unit_text}".lower().split())
+    tokens = set(combined.split())
+    if tokens.intersection(_UNCONVERTED_UNIT_WORDS):
+        return True
+    return bool(unit_text) and canonical_unit(unit_text) is None
+
 
 def parse_item_input(
     raw_name: str,

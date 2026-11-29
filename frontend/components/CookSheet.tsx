@@ -248,7 +248,12 @@ export function CookSheet({
                               Unit mismatch
                             </span>
                           ) : null}
-                          {line.unknown_quantity ? (
+                          {!line.unit_mismatch && line.unspecified_quantity ? (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                              Confirm amount used
+                            </span>
+                          ) : null}
+                          {!line.unit_mismatch && !line.unspecified_quantity && line.unknown_quantity ? (
                             <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
                               Unknown quantity
                             </span>
@@ -301,12 +306,16 @@ export function CookSheet({
                           <div className="space-y-2">
                             <div className="flex items-center gap-2">
                               <span className="text-xs font-medium text-muted">
-                                {line.unit_mismatch ? `Enter amount used (${state.usage_unit}):` : "Usage:"}
+                                {line.unit_mismatch
+                                  ? `Enter amount used (${state.usage_unit}):`
+                                  : line.unspecified_quantity
+                                    ? `Confirm amount used (${state.usage_unit}):`
+                                    : "Usage:"}
                               </span>
                               <input
                                 type="text"
                                 inputMode="decimal"
-                                placeholder={line.unit_mismatch ? "Optional" : "0"}
+                                placeholder={line.unit_mismatch || line.unspecified_quantity ? "Optional" : "0"}
                                 value={state.usage_quantity}
                                 onChange={(e) => {
                                   const val = e.target.value;
@@ -323,7 +332,7 @@ export function CookSheet({
                               <span className="text-xs font-semibold">{state.usage_unit}</span>
                             </div>
 
-                            {line.unit_mismatch && !state.usage_quantity.trim() ? (
+                            {(line.unit_mismatch || line.unspecified_quantity) && !state.usage_quantity.trim() ? (
                               <div className="flex flex-wrap gap-1.5">
                                 {(
                                   [

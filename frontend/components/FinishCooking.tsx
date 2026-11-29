@@ -251,7 +251,12 @@ export function FinishCooking({
                         Unit mismatch
                       </span>
                     ) : null}
-                    {line.unknown_quantity ? (
+                    {!line.unit_mismatch && line.unspecified_quantity ? (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                        Confirm amount used
+                      </span>
+                    ) : null}
+                    {!line.unit_mismatch && !line.unspecified_quantity && line.unknown_quantity ? (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
                         Unknown quantity
                       </span>
@@ -265,11 +270,13 @@ export function FinishCooking({
 
                   {isExact ? (
                     <div className="mt-2 flex items-center gap-2">
-                      <span className="text-xs font-medium text-muted">Used:</span>
+                      <span className="text-xs font-medium text-muted">
+                        {line.unspecified_quantity ? "Confirm amount used:" : "Used:"}
+                      </span>
                       <input
                         type="text"
                         inputMode="decimal"
-                        placeholder="0"
+                        placeholder={line.unit_mismatch || line.unspecified_quantity ? "Optional" : "0"}
                         value={state.usage_quantity}
                         onChange={(e) =>
                           setChoices((cur) => ({
@@ -287,7 +294,7 @@ export function FinishCooking({
                     </div>
                   ) : null}
 
-                  {(!isExact || line.unit_mismatch) && !state.usage_quantity.trim() ? (
+                  {(!isExact || line.unit_mismatch || line.unspecified_quantity) && !state.usage_quantity.trim() ? (
                     <div className="mt-2 flex flex-wrap gap-2">
                       {(
                         [

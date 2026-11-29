@@ -27,6 +27,7 @@ from services.extractor import (
     normalize_instagram_url,
 )
 from services.pantry_parser import parse_grocery_input
+from services.recipe_time import reconcile_recipe_times
 from services.recommender import rank_recipes_for_tonight
 from routes_profile import DEFAULT_CATEGORIES, router as profile_router
 from routes_health import router as health_router
@@ -191,6 +192,19 @@ async def ingest_fallback(
     return extract_recipe_from_fallback(caption, payloads, _categories_from_form(user_categories))
 
 
+def _enrich_recipe_times(row: dict, cook_hint: Optional[int] = None) -> dict:
+    prep, cook, total = reconcile_recipe_times(
+        row.get("prep_time_minutes"),
+        cook_hint if cook_hint is not None else row.get("cook_time_minutes"),
+        row.get("steps") or [],
+    )
+    enriched = dict(row)
+    enriched["prep_time_minutes"] = prep
+    enriched["cook_time_minutes"] = cook
+    enriched["total_time_minutes"] = total
+    return enriched
+
+
 @app.post("/api/recipes")
 def create_recipe(body: RecipeCreate, user_id: Optional[str] = Depends(get_current_user_id)):
     if not body.title.strip():
@@ -198,6 +212,8 @@ def create_recipe(body: RecipeCreate, user_id: Optional[str] = Depends(get_curre
 
     supabase = get_supabase()
     payload = body.model_dump()
+    cook_hint = payload.pop("cook_time_minutes", None)
+    payload.pop("total_time_minutes", None)
     payload["title"] = body.title.strip()
     if payload.get("source_url"):
         payload["source_url"] = _normalize_source_url(payload["source_url"])
@@ -207,7 +223,7 @@ def create_recipe(body: RecipeCreate, user_id: Optional[str] = Depends(get_curre
     rows = result.data or []
     if not rows:
         raise HTTPException(status_code=502, detail="Supabase did not return the saved recipe.")
-    return rows[0]
+    return _enrich_recipe_times(rows[0], cook_hint=cook_hint)
 
 
 @app.get("/api/recipes")
@@ -217,7 +233,7 @@ def list_recipes(tag: Optional[str] = Query(None), user_id: Optional[str] = Depe
     if tag:
         query = query.contains("tags", [tag])
     result = query.execute()
-    return [row for row in (result.data or []) if visible_to(row, user_id)]
+    return [_enrich_recipe_times(row) for row in (result.data or []) if visible_to(row, user_id)]
 
 
 @app.patch("/api/recipes/{recipe_id}")
@@ -228,19 +244,21 @@ def update_recipe(recipe_id: str, body: RecipeCreate, user_id: Optional[str] = D
     supabase = get_supabase()
     _recipe_or_404(supabase, recipe_id, user_id)
     payload = body.model_dump()
+    cook_hint = payload.pop("cook_time_minutes", None)
+    payload.pop("total_time_minutes", None)
     payload["title"] = body.title.strip()
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
     result = supabase.table("recipes").update(payload).eq("id", recipe_id).execute()
     rows = result.data or []
     if not rows:
         raise HTTPException(status_code=404, detail="Recipe not found.")
-    return rows[0]
+    return _enrich_recipe_times(rows[0], cook_hint=cook_hint)
 
 
 @app.get("/api/recipes/{recipe_id}")
 def get_recipe(recipe_id: str, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = get_supabase()
-    return _recipe_or_404(supabase, recipe_id, user_id)
+    return _enrich_recipe_times(_recipe_or_404(supabase, recipe_id, user_id))
 
 
 @app.delete("/api/recipes/{recipe_id}")
@@ -369,9 +387,17 @@ def chat_endpoint(
                 detail="Could not adapt that recipe right now. Please try again in a moment.",
             ) from exc
 
+        adapted_steps = adaptation.get("adapted_steps") or []
+        prep_t, cook_t, total_t = reconcile_recipe_times(
+            adaptation.get("prep_time_minutes") or target_recipe.get("prep_time_minutes"),
+            adaptation.get("cook_time_minutes") or target_recipe.get("cook_time_minutes"),
+            adapted_steps,
+        )
         suggestion_card = {
             "title": adaptation.get("adapted_title") or target_recipe.get("title") or "Adapted Recipe",
-            "prep_time_minutes": adaptation.get("prep_time_minutes") or target_recipe.get("prep_time_minutes"),
+            "prep_time_minutes": prep_t,
+            "cook_time_minutes": cook_t,
+            "total_time_minutes": total_t,
             "servings": adaptation.get("servings") or target_recipe.get("servings") or 2,
             "summary": adaptation.get("impact_summary") or "",
             "matched_pantry_items": [item.get("name", "") for item in pantry if item.get("name")],

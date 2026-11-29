@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { ROLE_META } from "@/lib/roles";
+import { formatRecipeTime } from "@/lib/time";
 import type { SavedRecipe } from "@/lib/types";
 
 interface RecipeReaderProps {
@@ -93,10 +94,10 @@ export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: Rec
           {recipe.creator_handle ? (
             <span className="font-medium text-ink">by {recipe.creator_handle}</span>
           ) : null}
-          {recipe.prep_time_minutes ? (
+          {formatRecipeTime(recipe) ? (
             <span className="inline-flex items-center gap-1">
               <span>⏱</span>
-              <span>{recipe.prep_time_minutes} min prep</span>
+              <span>{formatRecipeTime(recipe)}</span>
             </span>
           ) : null}
           {recipe.servings ? (

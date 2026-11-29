@@ -2,6 +2,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
+from services.recipe_time import reconcile_recipe_times
+
 
 class Ingredient(BaseModel):
     name: str
@@ -25,6 +27,8 @@ class ExtractedRecipe(BaseModel):
     title: str
     creator_handle: Optional[str] = None
     prep_time_minutes: Optional[int] = None
+    cook_time_minutes: Optional[int] = None
+    total_time_minutes: Optional[int] = None
     servings: Optional[int] = None
     ingredients: list[Ingredient]
     steps: list[RecipeStep]
@@ -34,6 +38,14 @@ class ExtractedRecipe(BaseModel):
         default_factory=list,
         description="Gaps and estimates. Estimates start with 'Estimated:' and name the value. Leave a value null only when a guess would change the dish.",
     )
+
+    @model_validator(mode="after")
+    def sync_recipe_times(self):
+        prep, cook, total = reconcile_recipe_times(self.prep_time_minutes, self.cook_time_minutes, self.steps)
+        self.prep_time_minutes = prep
+        self.cook_time_minutes = cook
+        self.total_time_minutes = total
+        return self
 
 
 class IngestUrlRequest(BaseModel):
@@ -61,6 +73,8 @@ class RecipeCreate(BaseModel):
     creator_handle: Optional[str] = None
     title: str
     prep_time_minutes: Optional[int] = None
+    cook_time_minutes: Optional[int] = None
+    total_time_minutes: Optional[int] = None
     servings: Optional[int] = None
     ingredients: list[Ingredient] = Field(default_factory=list)
     steps: list[RecipeStep] = Field(default_factory=list)
@@ -76,4 +90,8 @@ class RecipeCreate(BaseModel):
             self.extraction_status = "needs_review"
         else:
             self.extraction_status = "complete"
+        prep, cook, total = reconcile_recipe_times(self.prep_time_minutes, self.cook_time_minutes, self.steps)
+        self.prep_time_minutes = prep
+        self.cook_time_minutes = cook
+        self.total_time_minutes = total
         return self

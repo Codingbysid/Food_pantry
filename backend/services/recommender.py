@@ -12,6 +12,7 @@ from services.identity import (
     matching_items,
 )
 from services.quantity import assess_stock, parse_recipe_amount
+from services.recipe_time import reconcile_recipe_times
 
 BucketType = Literal[
     "ready_to_cook",
@@ -29,6 +30,8 @@ class RecipeRecommendation(BaseModel):
     title: str
     creator_handle: Optional[str] = None
     prep_time_minutes: Optional[int] = None
+    cook_time_minutes: Optional[int] = None
+    total_time_minutes: Optional[int] = None
     servings: Optional[int] = None
     tags: list[str] = []
     bucket: BucketType
@@ -239,11 +242,18 @@ def rank_recipes_for_tonight(
         if low_warnings and bucket == "ready_to_cook":
             changes += " Running low: " + ", ".join(low_warnings) + "."
 
+        prep_t, cook_t, total_t = reconcile_recipe_times(
+            recipe.get("prep_time_minutes"),
+            recipe.get("cook_time_minutes"),
+            steps,
+        )
         recommendation = RecipeRecommendation(
             recipe_id=str(recipe["id"]),
             title=recipe.get("title") or "Untitled recipe",
             creator_handle=recipe.get("creator_handle"),
-            prep_time_minutes=recipe.get("prep_time_minutes"),
+            prep_time_minutes=prep_t,
+            cook_time_minutes=cook_t,
+            total_time_minutes=total_t,
             servings=recipe.get("servings"),
             tags=tags,
             bucket=bucket,

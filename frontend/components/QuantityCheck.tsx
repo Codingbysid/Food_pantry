@@ -160,6 +160,9 @@ export function QuantityCheck({
               } else if (line.state === "unit_mismatch" || line.unit_mismatch) {
                 badgeBg = "bg-amber-100 text-amber-900";
                 badgeText = "Unit mismatch";
+              } else if (line.state === "unspecified_quantity" || line.unspecified_quantity) {
+                badgeBg = "bg-[#ea580c]/15 text-[#ea580c]";
+                badgeText = "Confirm amount used";
               } else if (line.state === "unknown_quantity" || line.state === "check") {
                 badgeBg = "bg-[#ea580c]/15 text-[#ea580c]";
                 badgeText = "Check amount";

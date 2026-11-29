@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { applyDiffEdits, syncAdaptedIngredients, syncAdaptedSteps, type AdaptationDiff } from "@/lib/adapt";
+import { formatRecipeTime } from "@/lib/time";
 
 const FOLLOW_UPS = ["Make it less spicy", "I only have 20 minutes", "Make it higher protein"];
 
@@ -77,9 +78,9 @@ export function RecipeDiffView({
             aria-label="Adapted recipe title"
             className="mt-1 w-full rounded-xl border border-transparent bg-transparent px-1 py-0.5 font-serif text-3xl text-ink focus:border-line focus:bg-paper focus:outline-none"
           />
-          <div className="mt-1 flex gap-3 px-1 text-sm text-muted">
+          <div className="mt-1 flex flex-wrap gap-3 px-1 text-sm text-muted">
             {draft.servings ? <span>{draft.servings} servings</span> : null}
-            {draft.prep_time_minutes ? <span>{draft.prep_time_minutes} min</span> : null}
+            {formatRecipeTime(draft) ? <span>{formatRecipeTime(draft)}</span> : null}
           </div>
         </div>
         <div className="flex items-center gap-2">

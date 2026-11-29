@@ -12,6 +12,7 @@ from services.identity import (
     _tables,
     available_swap,
     family_swap,
+    identity,
     is_non_purchasable,
     same_identity,
 )
@@ -71,6 +72,37 @@ class IdentityTests(unittest.TestCase):
         )
         self.assertEqual(len(buckets["works_with_swap"]), 1)
         self.assertEqual(buckets["works_with_swap"][0]["title"], "Cherry Tomato Rigatoni")
+
+    def test_compound_pasta_phrases_match_generic_500g_pasta_in_pantry(self):
+        _tables.cache_clear()
+        self.assertEqual(identity("rigatoni pasta"), "rigatoni")
+        self.assertEqual(identity("penne pasta"), "penne")
+        self.assertEqual(identity("spaghetti pasta"), "spaghetti")
+
+        pantry = [
+            {
+                "id": "p-pasta",
+                "name": "pasta",
+                "tracking_mode": "exact",
+                "quantity": "500",
+                "unit": "g",
+                "stock_status": "enough",
+            }
+        ]
+        self.assertEqual(family_swap("rigatoni pasta", pantry)["name"], "pasta")
+        buckets = rank_recipes_for_tonight(
+            [
+                recipe(
+                    "Creamy Rigatoni",
+                    [{"name": "rigatoni pasta", "quantity": "250", "unit": "g", "role": "core"}],
+                )
+            ],
+            pantry,
+        )
+        self.assertEqual(buckets["almost_there"], [])
+        self.assertEqual(buckets["needs_adaptation"], [])
+        self.assertEqual(len(buckets["works_with_swap"]), 1)
+        self.assertEqual(buckets["works_with_swap"][0]["missing_required"], [])
 
     def test_swap_is_not_an_identity_match(self):
         pantry = [{"name": "Greek yogurt", "quantity_label": "enough"}]

@@ -1,8 +1,9 @@
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from schemas import Ingredient, RecipeStep
+from services.recipe_time import reconcile_recipe_times
 
 
 class IngredientChange(BaseModel):
@@ -27,6 +28,8 @@ class AdaptationDiffResponse(BaseModel):
     adapted_title: str = Field(..., description="Short title reflecting the change, e.g., 'High-Protein No-Cream Pasta'")
     servings: Optional[int] = None
     prep_time_minutes: Optional[int] = None
+    cook_time_minutes: Optional[int] = None
+    total_time_minutes: Optional[int] = None
     ingredient_changes: list[IngredientChange] = Field(default_factory=list)
     step_changes: list[StepChange] = Field(default_factory=list)
     adapted_ingredients: list[Ingredient]
@@ -46,6 +49,18 @@ class AdaptationDiffResponse(BaseModel):
         description="Flag any unverified brand/product where allergy safety cannot be guaranteed",
     )
 
+    @model_validator(mode="after")
+    def sync_adapted_times(self):
+        prep, cook, total = reconcile_recipe_times(
+            self.prep_time_minutes,
+            self.cook_time_minutes,
+            self.adapted_steps,
+        )
+        self.prep_time_minutes = prep
+        self.cook_time_minutes = cook
+        self.total_time_minutes = total
+        return self
+
 
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
@@ -61,6 +76,8 @@ class AdaptRecipeRequest(BaseModel):
 class PantryDishSuggestion(BaseModel):
     title: str = Field(..., description="Concrete dish title")
     prep_time_minutes: Optional[int] = None
+    cook_time_minutes: Optional[int] = None
+    total_time_minutes: Optional[int] = None
     servings: int = 2
     summary: str = Field(..., description="Why this works with the user's current pantry")
     matched_pantry_items: list[str] = Field(
@@ -80,6 +97,18 @@ class PantryDishSuggestion(BaseModel):
     tags: list[str] = Field(default_factory=list)
     allergy_warnings: list[str] = Field(default_factory=list)
     source_type: Literal["ai_suggestion", "saved_recipe"] = "ai_suggestion"
+
+    @model_validator(mode="after")
+    def sync_suggestion_times(self):
+        prep, cook, total = reconcile_recipe_times(
+            self.prep_time_minutes,
+            self.cook_time_minutes,
+            self.steps,
+        )
+        self.prep_time_minutes = prep
+        self.cook_time_minutes = cook
+        self.total_time_minutes = total
+        return self
 
 
 class PantryChatLLMResponse(BaseModel):

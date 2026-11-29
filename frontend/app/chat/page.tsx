@@ -11,6 +11,7 @@ import type {
   UnifiedChatResponse,
 } from "@/lib/adapt";
 import { createInitialModeState, type ThreadEntry } from "@/lib/chatState";
+import { formatRecipeTime } from "@/lib/time";
 import type { PantryItem } from "@/lib/pantry";
 import type { SavedRecipe } from "@/lib/types";
 import { Brand } from "@/components/Shell";
@@ -156,6 +157,8 @@ export default function ChatPage() {
         title: suggestion.title,
         creator_handle: null,
         prep_time_minutes: suggestion.prep_time_minutes,
+        cook_time_minutes: suggestion.cook_time_minutes ?? null,
+        total_time_minutes: suggestion.total_time_minutes ?? null,
         servings: suggestion.servings || 2,
         ingredients: suggestion.ingredients,
         steps: suggestion.steps,
@@ -473,7 +476,7 @@ export default function ChatPage() {
                               {isAi ? "AI Suggestion" : "Saved Recipe"}
                             </span>
                             <div className="flex items-center gap-2 text-xs text-muted">
-                              {dish.prep_time_minutes ? <span>{dish.prep_time_minutes} min</span> : null}
+                              {formatRecipeTime(dish) ? <span>{formatRecipeTime(dish)}</span> : null}
                               <span>· {dish.servings || 2} servings</span>
                             </div>
                           </div>

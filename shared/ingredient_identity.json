@@ -36,6 +36,8 @@
     "extra virgin olive oil": "olive oil",
     "extra-virgin olive oil": "olive oil",
     "evoo": "olive oil",
+    "basmati": "basmati rice",
+    "jasmine": "jasmine rice",
     "roma tomatoes": "roma tomato",
     "cherry tomatoes": "cherry tomato",
     "plum tomatoes": "plum tomato",
@@ -59,7 +61,11 @@
       "rotini",
       "orecchiette",
       "tagliatelle",
-      "bucatini"
+      "bucatini",
+      "ziti",
+      "orzo",
+      "shells",
+      "elbows"
     ],
     "tomato": [
       "cherry tomato",
