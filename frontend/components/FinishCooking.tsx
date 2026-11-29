@@ -75,7 +75,7 @@ export function FinishCooking({
           mapped[line.pantry_item_id] = {
             pantry_item_id: line.pantry_item_id,
             usage_quantity: line.unit_mismatch ? "" : line.proposed_usage || "",
-            usage_unit: line.available_unit || line.proposed_unit || line.required_unit || "",
+            usage_unit: line.proposed_unit || line.available_unit || line.required_unit || "",
             expected_quantity: line.available_quantity,
             approximate_status: "unchanged",
           };

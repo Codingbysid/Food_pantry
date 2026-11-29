@@ -10,14 +10,11 @@ import type {
   PantryDishSuggestion,
   UnifiedChatResponse,
 } from "@/lib/adapt";
+import { createInitialModeState, type ThreadEntry } from "@/lib/chatState";
 import type { PantryItem } from "@/lib/pantry";
 import type { SavedRecipe } from "@/lib/types";
 import { Brand } from "@/components/Shell";
 import { useToast } from "@/components/ToastProvider";
-
-type ThreadEntry =
-  | { id: string; kind: "user"; content: string }
-  | { id: string; kind: "assistant"; payload: UnifiedChatResponse; prompt: string };
 
 const PANTRY_STARTERS = [
   "Quick 20-min dinner using use-soon items",
@@ -77,6 +74,21 @@ export default function ChatPage() {
   const useSoonCount = (pantryItems ?? []).filter((item) => item.use_soon).length;
   const hasSavedRecipes = (recipes?.length ?? 0) > 0;
 
+  function switchMode(nextMode: ChatMode) {
+    if (nextMode === mode) {
+      setError("");
+      return;
+    }
+    const reset = createInitialModeState(nextMode, recipes ?? []);
+    setMode(reset.mode);
+    setInput(reset.input);
+    setError(reset.error);
+    setRecipeId(reset.recipeId);
+    setCurrentAdaptation(reset.currentAdaptation);
+    setThread(reset.thread);
+    setChatHistory(reset.chatHistory);
+  }
+
   async function submitPrompt(rawText: string) {
     const trimmed = rawText.trim();
     if (!trimmed || sendLockRef.current) return;
@@ -127,8 +139,9 @@ export default function ChatPage() {
       ]);
     } catch (err) {
       const message = err instanceof Error ? err.message : "Could not reach Kitchen Chat right now.";
+      setThread((prev) => prev.filter((item) => item.id !== userEntryId));
+      setInput(trimmed);
       setError(message);
-      toast(message, "error");
     } finally {
       setIsSending(false);
       sendLockRef.current = false;
@@ -211,10 +224,7 @@ export default function ChatPage() {
               type="button"
               role="tab"
               aria-selected={mode === "pantry_cook"}
-              onClick={() => {
-                setMode("pantry_cook");
-                setError("");
-              }}
+              onClick={() => switchMode("pantry_cook")}
               className={`h-10 rounded-xl px-3 text-sm font-semibold transition ${
                 mode === "pantry_cook" ? "bg-herb text-white shadow-sm" : "text-muted hover:text-ink"
               }`}
@@ -225,10 +235,7 @@ export default function ChatPage() {
               type="button"
               role="tab"
               aria-selected={mode === "adapt_saved"}
-              onClick={() => {
-                setMode("adapt_saved");
-                setError("");
-              }}
+              onClick={() => switchMode("adapt_saved")}
               className={`h-10 rounded-xl px-3 text-sm font-semibold transition ${
                 mode === "adapt_saved" ? "bg-herb text-white shadow-sm" : "text-muted hover:text-ink"
               }`}
@@ -249,7 +256,7 @@ export default function ChatPage() {
                 — or use{" "}
                 <button
                   type="button"
-                  onClick={() => setMode("pantry_cook")}
+                  onClick={() => switchMode("pantry_cook")}
                   className="font-semibold text-ink underline underline-offset-2"
                 >
                   Cook with my pantry

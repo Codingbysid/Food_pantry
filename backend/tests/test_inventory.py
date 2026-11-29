@@ -405,6 +405,61 @@ class InventoryServiceTests(unittest.TestCase):
             self.assertEqual(fake_db.tables["pantry_items"][0]["unit"], "g")
             self.assertEqual(fake_db.tables["pantry_items"][1]["stock_status"], "unknown")
 
+    def test_olive_oil_tbsp_recipe_matches_ml_check_and_deducts_cleanly(self):
+        pantry = [
+            {
+                "id": "p-olive",
+                "user_id": "u-cook-1",
+                "name": "olive oil",
+                "tracking_mode": "exact",
+                "quantity": "500",
+                "unit": "ml",
+                "stock_status": "enough",
+                "quantity_label": "500 ml",
+            },
+            {
+                "id": "p-yogurt",
+                "user_id": "u-cook-1",
+                "name": "Greek yogurt",
+                "tracking_mode": "exact",
+                "quantity": "400",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "400 g",
+            },
+        ]
+        ingredients = [
+            {"name": "olive oil", "quantity": "2", "unit": "tbsp", "role": "core"},
+            {"name": "Greek yogurt", "quantity": "1", "unit": "cup", "role": "flexible"},
+        ]
+        plan = plan_meal(ingredients, pantry, recipe_servings=2, chosen_servings=2, user_id="u-cook-1")
+        oil_line = next(l for l in plan["lines"] if l["ingredient"] == "olive oil")
+        self.assertEqual(oil_line["state"], "enough")
+        self.assertFalse(oil_line["unit_mismatch"])
+        self.assertEqual(oil_line["projected_quantity"], "470")
+        self.assertEqual(oil_line["projected_unit"], "ml")
+
+        # Strict guardrail: cup (volume) vs g (mass) MUST still flag unit_mismatch
+        yogurt_line = next(l for l in plan["lines"] if l["ingredient"] == "Greek yogurt")
+        self.assertEqual(yogurt_line["state"], "unit_mismatch")
+        self.assertTrue(yogurt_line["unit_mismatch"])
+
+        events = []
+        res = confirm_cook(
+            pantry,
+            events,
+            {
+                "cook_event_id": "oil-tbsp-event-1",
+                "lines": [
+                    {"pantry_item_id": "p-olive", "usage_quantity": "2", "usage_unit": "tbsp"},
+                ],
+            },
+            user_id="u-cook-1",
+        )
+        self.assertEqual(res["status"], "applied")
+        self.assertEqual(pantry[0]["quantity"], "470")
+        self.assertEqual(pantry[0]["unit"], "ml")
+
 
 if __name__ == "__main__":
     unittest.main()

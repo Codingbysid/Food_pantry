@@ -2,6 +2,47 @@ import json
 import re
 from functools import lru_cache
 from pathlib import Path
+from typing import Optional
+
+NON_PURCHASABLE_NAMES = {
+    "water",
+    "tap water",
+    "warm water",
+    "hot water",
+    "cold water",
+    "boiling water",
+    "lukewarm water",
+    "ice water",
+    "filtered water",
+    "drinking water",
+    "salted water",
+    "room temperature water",
+    "pasta water",
+    "reserved pasta water",
+    "pasta cooking water",
+    "starchy pasta water",
+    "noodle water",
+    "reserved noodle water",
+    "noodle cooking water",
+    "cooking water",
+    "boiling pasta water",
+    "steaming water",
+    "soaking water",
+    "ice",
+    "ice cube",
+    "ice cubes",
+    "crushed ice",
+}
+
+_NON_PURCHASABLE_WATER_RE = re.compile(
+    r"^(?:reserved\s+)?(?:pasta|noodle|cooking|boiling|tap|warm|hot|cold|ice|salted|starchy)\s+water$",
+    flags=re.IGNORECASE,
+)
+
+_OPTIONAL_RE = re.compile(
+    r"\b(?:optional|for garnish|to garnish|for serving|to serve)\b",
+    flags=re.IGNORECASE,
+)
 
 
 @lru_cache(maxsize=1)
@@ -17,16 +58,31 @@ def normalize_name(value: str) -> str:
     if "," in text:
         text = text.split(",", 1)[0]
     prep_patterns = [
-        r"\b(?:finely|coarsely|thinly|freshly)?\s*(?:chopped|minced|diced|sliced|grated|crushed|peeled|ground|to taste|warm|cold|melted)\b",
-        r"\b(?:fresh|dried|raw|cooked)\b",
+        r"\b(?:finely|coarsely|thinly|freshly|lightly)?\s*(?:chopped|minced|diced|sliced|grated|crushed|peeled|ground|halved|quartered|shredded|julienned|cubed|seeded|seedless|boneless|skinless|melted|warm|cold|room temperature|divided|to taste|for garnish|to garnish|for serving|to serve)\b",
+        r"\b(?:extra[- ]large|medium|large|small|jumbo|fresh|dried|raw|cooked|reserved|optional)\b",
     ]
     for pat in prep_patterns:
         text = re.sub(pat, " ", text, flags=re.IGNORECASE)
     # Strip count/container words when attached: "garlic cloves" -> "garlic", "cloves of garlic" -> "garlic"
-    text = re.sub(r"\b(?:cloves?|sprigs?|heads?|stalks?)\s+(?:of\s+)?", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\b(?:cloves?|sprigs?|heads?|stalks?|pinch|pinches)\s+(?:of\s+)?", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"\s+(?:cloves?|sprigs?|heads?|stalks?)\b", " ", text, flags=re.IGNORECASE)
     text = re.sub(r"^\d+[\d./]*\s*", "", text)
     return " ".join(text.split())
+
+
+def _singularize_phrase(phrase: str) -> str:
+    parts = phrase.split()
+    if not parts:
+        return ""
+    last = parts[-1]
+    if last.endswith("oes") and len(last) > 4:
+        last = last[:-2]
+    elif last.endswith("ies") and len(last) > 4:
+        last = last[:-3] + "y"
+    elif last.endswith("s") and not last.endswith(("ss", "us", "is", "ce", "se")) and len(last) > 3:
+        last = last[:-1]
+    parts[-1] = last
+    return " ".join(parts)
 
 
 def identity(name: str) -> str:
@@ -38,16 +94,37 @@ def identity(name: str) -> str:
     aliases = tables["aliases"]
     if text in aliases:
         return aliases[text]
-    singular = text
-    if singular.endswith("oes") and len(singular) > 4:
-        singular = singular[:-2]
-    elif singular.endswith("ies") and len(singular) > 4:
-        singular = singular[:-3] + "i"
-    elif singular.endswith("s") and not singular.endswith(("ss", "us", "is", "ce", "se")) and len(singular) > 3:
-        singular = singular[:-1]
+    singular = _singularize_phrase(text)
     if singular in aliases:
         return aliases[singular]
+    # Also support trailing 'ies' -> 'i' legacy alias edge case (e.g. zucchini/spaghetti already safe)
     return singular
+
+
+def is_non_purchasable(name: str) -> bool:
+    """Return True for tap/pasta/cooking water or ice that users never add to grocery lists."""
+    raw = (name or "").lower().replace("’", "'")
+    raw = re.sub(r"\([^)]*\)", " ", raw)
+    if "," in raw:
+        raw = raw.split(",", 1)[0]
+    raw = re.sub(r"^\d+[\d./]*\s*", "", raw)
+    raw = " ".join(raw.split())
+    norm = normalize_name(name)
+    for candidate in (raw, norm):
+        if not candidate:
+            continue
+        if candidate in NON_PURCHASABLE_NAMES:
+            return True
+        if _NON_PURCHASABLE_WATER_RE.match(candidate):
+            return True
+    return False
+
+
+def is_optional_ingredient(name: str, role: Optional[str] = None) -> bool:
+    """Return True if an ingredient is a garnish or explicitly marked optional."""
+    if (role or "").strip().lower() in {"garnish", "optional"}:
+        return True
+    return bool(_OPTIONAL_RE.search(name or ""))
 
 
 def same_identity(left: str, right: str) -> bool:
@@ -59,8 +136,32 @@ def matching_items(name: str, pantry_items: list[dict]) -> list[dict]:
     return [item for item in pantry_items if same_identity(name, item.get("name") or "")]
 
 
+def family_swap(name: str, pantry_items: list[dict]) -> dict | None:
+    """Return a pantry item in the same ingredient family (e.g., generic 'pasta' for 'rigatoni')."""
+    target = identity(name)
+    if not target:
+        return None
+    families = _tables().get("families") or {}
+    for parent, members in families.items():
+        parent_id = identity(parent)
+        member_ids = [identity(m) for m in members]
+        all_ids = [parent_id, *member_ids]
+        if target not in all_ids:
+            continue
+        # Prefer generic parent first when recipe asks for a specific variant; otherwise check siblings.
+        candidates = [c for c in all_ids if c and c != target]
+        for candidate in candidates:
+            found = matching_items(candidate, pantry_items)
+            if found:
+                return found[0]
+    return None
+
+
 def available_swap(name: str, pantry_items: list[dict]) -> dict | None:
     """A culinary substitute that is actually in the pantry. Identity match is not a swap."""
+    family_match = family_swap(name, pantry_items)
+    if family_match:
+        return family_match
     options = _tables()["swaps"].get(identity(name), [])
     for option in options:
         found = matching_items(option, pantry_items)

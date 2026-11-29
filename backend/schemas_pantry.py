@@ -129,6 +129,8 @@ class MealPlanRequest(BaseModel):
 
 class DeficitLine(BaseModel):
     name: str
+    role: Optional[str] = None
+    selected: Optional[bool] = None
     required_quantity: Optional[str | int | float] = None
     required_unit: Optional[str] = None
     purchase_quantity: Optional[str | int | float] = None

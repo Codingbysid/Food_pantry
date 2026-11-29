@@ -67,7 +67,7 @@ export function CookSheet({
               pantry_item_id: l.pantry_item_id || "",
               skip: !l.pantry_item_id,
               usage_quantity: l.unit_mismatch ? "" : l.proposed_usage || "",
-              usage_unit: l.available_unit || l.proposed_unit || l.required_unit || "",
+              usage_unit: l.proposed_unit || l.available_unit || l.required_unit || "",
               expected_quantity: l.available_quantity,
               approximate_status: "unchanged",
             })),

@@ -1,3 +1,4 @@
+import os
 import re
 from typing import Optional
 
@@ -5,6 +6,7 @@ from google import genai
 from google.genai import types
 
 from schemas_pantry import ParsedGroceryItem, ParsedGroceryResponse
+from services.adapter import clean_json_text, get_model_id
 
 MODEL_ID = "gemini-3.8-flash"
 
@@ -25,8 +27,17 @@ STRICT RULES:
 """
 
 
+_cached_client: Optional[genai.Client] = None
+_cached_api_key: Optional[str] = None
+
+
 def get_client() -> genai.Client:
-    return genai.Client()
+    global _cached_client, _cached_api_key
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip() or None
+    if _cached_client is None or api_key != _cached_api_key:
+        _cached_client = genai.Client(api_key=api_key) if api_key else genai.Client()
+        _cached_api_key = api_key
+    return _cached_client
 
 
 FRIDGE_KEYWORDS = {
@@ -167,8 +178,9 @@ def parse_grocery_input(
     contents.append(prompt)
 
     try:
-        response = get_client().models.generate_content(
-            model=MODEL_ID,
+        client = get_client()
+        response = client.models.generate_content(
+            model=get_model_id(),
             contents=contents,
             config=types.GenerateContentConfig(
                 system_instruction=PANTRY_SYSTEM_PROMPT,
@@ -179,7 +191,7 @@ def parse_grocery_input(
         )
         if not response.text:
             raise RuntimeError("Gemini returned an empty parse")
-        parsed = ParsedGroceryResponse.model_validate_json(response.text)
+        parsed = ParsedGroceryResponse.model_validate_json(clean_json_text(response.text))
         return parsed.model_dump()
     except Exception:
         if image_bytes and not text:

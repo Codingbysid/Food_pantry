@@ -8,7 +8,13 @@ from fastapi.testclient import TestClient
 import jwt
 
 import main
-from services.identity import available_swap, same_identity
+from services.identity import (
+    _tables,
+    available_swap,
+    family_swap,
+    is_non_purchasable,
+    same_identity,
+)
 from services.recommender import rank_recipes_for_tonight
 
 
@@ -36,6 +42,35 @@ class IdentityTests(unittest.TestCase):
         self.assertTrue(same_identity("tomatoes", "tomato"))
         self.assertTrue(same_identity("potatoes", "potato"))
         self.assertTrue(same_identity("lemons", "lemon"))
+        self.assertTrue(same_identity("Medium onion", "onions"))
+        self.assertTrue(same_identity("2 boneless skinless chicken breasts, diced", "chicken breast"))
+        self.assertFalse(is_non_purchasable("coconut water"))
+        self.assertTrue(is_non_purchasable("Reserved pasta water"))
+
+    def test_generic_pantry_items_match_specific_variants_as_swaps(self):
+        _tables.cache_clear()
+        pantry = [
+            {"name": "pasta", "quantity_label": "enough"},
+            {"name": "tomatoes", "quantity_label": "enough"},
+        ]
+        self.assertEqual(family_swap("rigatoni", pantry)["name"], "pasta")
+        self.assertEqual(available_swap("cherry tomatoes", pantry)["name"], "tomatoes")
+
+        buckets = rank_recipes_for_tonight(
+            [
+                recipe(
+                    "Cherry Tomato Rigatoni",
+                    [
+                        {"name": "rigatoni", "role": "core"},
+                        {"name": "cherry tomatoes", "role": "core"},
+                        {"name": "reserved pasta water", "role": "flexible"},
+                    ],
+                )
+            ],
+            pantry,
+        )
+        self.assertEqual(len(buckets["works_with_swap"]), 1)
+        self.assertEqual(buckets["works_with_swap"][0]["title"], "Cherry Tomato Rigatoni")
 
     def test_swap_is_not_an_identity_match(self):
         pantry = [{"name": "Greek yogurt", "quantity_label": "enough"}]

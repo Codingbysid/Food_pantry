@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { adaptRecipe, confirmGroceries, saveAdaptation } from "@/lib/api";
 import { applyDiffEdits, type AdaptationDiff, type ChatMessage, type SavedAdaptation } from "@/lib/adapt";
-import type { PantryDraft } from "@/lib/pantry";
+import { isNonPurchasableItem, type PantryDraft } from "@/lib/pantry";
 import { RecipeDiffView } from "./RecipeDiffView";
 import { useToast } from "./ToastProvider";
 
@@ -70,7 +70,12 @@ export function AdaptDrawer({ recipeId, open, initialRequest = "", onClose, onSa
 
   async function addMissing(items: string[]) {
     setError("");
-    const drafts: PantryDraft[] = items.map((name) => ({
+    const purchasable = items.filter((name) => !isNonPurchasableItem(name));
+    if (purchasable.length === 0) {
+      setNotice("No purchasable items to add.");
+      return;
+    }
+    const drafts: PantryDraft[] = purchasable.map((name) => ({
       name,
       quantity_label: null,
       storage: "pantry",
@@ -81,7 +86,7 @@ export function AdaptDrawer({ recipeId, open, initialRequest = "", onClose, onSa
     }));
     try {
       await confirmGroceries("shopping_list", drafts);
-      setNotice(`Added ${items.length} item${items.length === 1 ? "" : "s"} to the shopping list.`);
+      setNotice(`Added ${purchasable.length} item${purchasable.length === 1 ? "" : "s"} to the shopping list.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update the shopping list.");
     }

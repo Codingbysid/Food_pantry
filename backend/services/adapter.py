@@ -1,12 +1,20 @@
 import json
+import logging
+import os
+import re
 from typing import Optional
 
 from google import genai
 from google.genai import types
+from pydantic import ValidationError
 
 from schemas_adapt import AdaptationDiffResponse, ChatMessage, PantryChatLLMResponse
 
+logger = logging.getLogger("pantry.ai")
+
 MODEL_ID = "gemini-3.8-flash"
+_cached_client: Optional[genai.Client] = None
+_cached_api_key: Optional[str] = None
 
 PANTRY_COOK_SYSTEM_PROMPT = """
 You are a practical, safety-first home cooking assistant helping a user cook directly from their confirmed pantry inventory.
@@ -35,8 +43,50 @@ STRICT RULES:
 """
 
 
+def get_model_id() -> str:
+    return (os.getenv("GEMINI_MODEL") or MODEL_ID).strip() or MODEL_ID
+
+
 def get_client() -> genai.Client:
-    return genai.Client()
+    """Return a cached google-genai client so the underlying httpx client stays open."""
+    global _cached_client, _cached_api_key
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip() or None
+    if _cached_client is None or api_key != _cached_api_key:
+        _cached_client = genai.Client(api_key=api_key) if api_key else genai.Client()
+        _cached_api_key = api_key
+    return _cached_client
+
+
+def clean_json_text(raw: str) -> str:
+    """Strip markdown code fences and isolate the outermost JSON object if present."""
+    text = (raw or "").strip()
+    fence_match = re.match(r"^```(?:json)?\s*(.*?)\s*```$", text, flags=re.DOTALL | re.IGNORECASE)
+    if fence_match:
+        text = fence_match.group(1).strip()
+    if text and not text.startswith("{"):
+        start = text.find("{")
+        end = text.rfind("}")
+        if start != -1 and end > start:
+            text = text[start : end + 1]
+    return text
+
+
+def parse_structured_output(raw_text: Optional[str], schema_cls, context: str, model_id: str):
+    if not raw_text or not raw_text.strip():
+        raise RuntimeError(f"{context}: empty response from model={model_id}")
+    cleaned = clean_json_text(raw_text)
+    try:
+        return schema_cls.model_validate_json(cleaned)
+    except (ValidationError, json.JSONDecodeError) as exc:
+        logger.error(
+            "ai_schema_validation_failed context=%s model=%s error_type=%s error=%s raw_preview=%r",
+            context,
+            model_id,
+            type(exc).__name__,
+            exc,
+            raw_text[:400],
+        )
+        raise
 
 
 def adapt_recipe_with_pantry(
@@ -70,8 +120,10 @@ USER REQUEST:
 {user_message}
 """
 
-    response = get_client().models.generate_content(
-        model=MODEL_ID,
+    model_id = get_model_id()
+    client = get_client()
+    response = client.models.generate_content(
+        model=model_id,
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=ADAPT_SYSTEM_PROMPT,
@@ -80,9 +132,12 @@ USER REQUEST:
             temperature=0.2,
         ),
     )
-    if not response.text:
-        raise RuntimeError("Gemini returned an empty adaptation")
-    parsed = AdaptationDiffResponse.model_validate_json(response.text)
+    parsed = parse_structured_output(
+        getattr(response, "text", None),
+        AdaptationDiffResponse,
+        "adapt_recipe_with_pantry",
+        model_id,
+    )
     return parsed.model_dump()
 
 
@@ -112,8 +167,10 @@ USER REQUEST:
 {user_message}
 """
 
-    response = get_client().models.generate_content(
-        model=MODEL_ID,
+    model_id = get_model_id()
+    client = get_client()
+    response = client.models.generate_content(
+        model=model_id,
         contents=prompt,
         config=types.GenerateContentConfig(
             system_instruction=PANTRY_COOK_SYSTEM_PROMPT,
@@ -122,9 +179,12 @@ USER REQUEST:
             temperature=0.3,
         ),
     )
-    if not response.text:
-        raise RuntimeError("Gemini returned an empty pantry chat response")
-    parsed = PantryChatLLMResponse.model_validate_json(response.text)
+    parsed = parse_structured_output(
+        getattr(response, "text", None),
+        PantryChatLLMResponse,
+        "suggest_dishes_from_pantry",
+        model_id,
+    )
     dumped = parsed.model_dump()
     for suggestion in dumped.get("suggestions", []):
         suggestion["source_type"] = "ai_suggestion"

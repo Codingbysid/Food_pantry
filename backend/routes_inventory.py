@@ -18,6 +18,7 @@ from services.quantity import (
     add_amounts,
     canonical_unit,
     format_decimal,
+    normalize_storage_amount,
     parse_item_input,
     stock_fields_from_input,
     D,
@@ -128,8 +129,12 @@ def cook_preview(body: MealPlanRequest, user_id: Optional[str] = Depends(get_cur
     plan = plan_meal([item.model_dump() for item in body.ingredients], pantry, body.recipe_servings, body.servings, user_id)
     for line in plan["lines"]:
         if line["tracking_mode"] == "exact" and not line.get("unit_mismatch") and line.get("required_quantity"):
-            line["proposed_usage"] = line["required_quantity"]
-            line["proposed_unit"] = line["required_unit"]
+            prop_qty, prop_unit = normalize_storage_amount(
+                line["required_quantity"],
+                line["required_unit"] or line.get("available_unit") or "",
+            )
+            line["proposed_usage"] = prop_qty
+            line["proposed_unit"] = prop_unit
         else:
             line["proposed_usage"] = None
             line["proposed_unit"] = line.get("available_unit") if line["tracking_mode"] == "exact" else None
@@ -188,9 +193,14 @@ def cook_confirm(body: CookConfirmRequest, user_id: Optional[str] = Depends(get_
             line_dict["expected_version"] = row.get("version")
         exact = row is not None and row.get("tracking_mode") == "exact"
         if exact and line.usage_quantity not in (None, ""):
+            raw_usage_unit = line.usage_unit or row.get("unit")
+            try:
+                norm_usage_qty, norm_usage_unit = normalize_storage_amount(line.usage_quantity, raw_usage_unit)
+            except QuantityError:
+                norm_usage_qty, norm_usage_unit = line.usage_quantity, raw_usage_unit
             line_dict["op"] = "deduct"
-            line_dict["quantity"] = line.usage_quantity
-            line_dict["unit"] = line.usage_unit or row.get("unit")
+            line_dict["quantity"] = norm_usage_qty
+            line_dict["unit"] = norm_usage_unit
         elif exact and line.approximate_status in {"low", "out"}:
             has_exact_status_override = True
             line_dict["op"] = "unchanged"
@@ -360,6 +370,12 @@ def cook_event_undo(cook_event_id: str, user_id: Optional[str] = Depends(get_cur
 
 @router.post("/shopping-list/from-deficits")
 def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(get_current_user_id)):
+    from routes_shopping import filter_recipe_shopping_lines
+
+    filtered_dicts = filter_recipe_shopping_lines([item.model_dump() for item in body.lines])
+    if not filtered_dicts:
+        return {"items": []}
+
     supabase = _supabase()
     existing = [
         row
@@ -368,12 +384,16 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
     ]
     source_recipe_id = (body.recipe_id or "").strip() or None
     saved = []
-    for line in body.lines:
-        raw_name = " ".join((line.name or "").split())
+    for line_dict in filtered_dicts:
+        raw_name = " ".join((line_dict.get("name") or "").split())
         if not raw_name:
             continue
-        raw_purchase_qty = line.purchase_quantity if line.purchase_quantity not in (None, "") else line.required_quantity
-        raw_purchase_unit = line.purchase_unit or line.required_unit
+        raw_req_qty = line_dict.get("required_quantity")
+        raw_req_unit = line_dict.get("required_unit")
+        raw_purchase_qty = line_dict.get("purchase_quantity")
+        if raw_purchase_qty in (None, ""):
+            raw_purchase_qty = raw_req_qty
+        raw_purchase_unit = line_dict.get("purchase_unit") or raw_req_unit
         try:
             parsed = parse_item_input(raw_name, quantity=raw_purchase_qty, unit=raw_purchase_unit)
         except QuantityError:
@@ -385,9 +405,8 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
                 "quantity_label": str(raw_purchase_qty or "enough"),
             }
         clean_name = parsed["name"]
-        req_unit = canonical_unit(line.required_unit) or parsed["unit"]
+        req_unit = canonical_unit(raw_req_unit) or parsed["unit"]
         purchase_unit = canonical_unit(raw_purchase_unit) or parsed["unit"]
-        key = requirement_key(source_recipe_id or "manual", body.servings, clean_name, req_unit, body.occasion_id, user_id)
 
         is_exact = False
         dec_purchase = None
@@ -395,11 +414,18 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
         eff_purchase_qty = raw_purchase_qty if raw_purchase_qty not in (None, "") else parsed["quantity"]
         if eff_purchase_qty not in (None, "") and purchase_unit:
             try:
-                dec_purchase = D(eff_purchase_qty)
-                dec_required = D(line.required_quantity if line.required_quantity not in (None, "") else eff_purchase_qty)
+                norm_pq, norm_pu = normalize_storage_amount(eff_purchase_qty, purchase_unit)
+                dec_purchase = D(norm_pq)
+                purchase_unit = norm_pu
+                eff_req_qty = raw_req_qty if raw_req_qty not in (None, "") else eff_purchase_qty
+                norm_rq, norm_ru = normalize_storage_amount(eff_req_qty, req_unit or norm_pu)
+                dec_required = D(norm_rq)
+                req_unit = norm_ru
                 is_exact = True
             except QuantityError:
                 is_exact = False
+
+        key = requirement_key(source_recipe_id or "manual", body.servings, clean_name, req_unit, body.occasion_id, user_id)
 
         match = next((row for row in existing if row.get("requirement_key") == key and not row.get("checked")), None)
         if match and not body.combine and not body.occasion_id:
@@ -413,7 +439,7 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
                 match["quantity_label"] = f"{match['purchase_quantity']} {purchase_unit}".strip()
                 match["tracking_mode"] = "exact"
             else:
-                match["quantity_label"] = str(raw_purchase_qty or line.required_quantity or parsed["quantity_label"] or "enough")
+                match["quantity_label"] = str(raw_purchase_qty or raw_req_qty or parsed["quantity_label"] or "enough")
                 match["tracking_mode"] = "approximate"
             match["recipe_servings"] = body.servings
             updated = supabase.table("shopping_list").update(
@@ -478,7 +504,7 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
         else:
             row = {
                 "name": clean_name,
-                "quantity_label": str(raw_purchase_qty or line.required_quantity or parsed["quantity_label"] or "enough"),
+                "quantity_label": str(raw_purchase_qty or raw_req_qty or parsed["quantity_label"] or "enough"),
                 "quantity": None,
                 "unit": None,
                 "required_quantity": None,

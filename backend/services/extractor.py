@@ -16,6 +16,7 @@ from google import genai
 from google.genai import types
 
 from schemas import ExtractedRecipe
+from services.adapter import clean_json_text
 from services.cookies_loader import RUNTIME_COOKIE_PATH, get_ytdlp_cookiefile
 
 logger = logging.getLogger(__name__)
@@ -95,9 +96,22 @@ def normalize_instagram_url(url: str) -> str:
     return rebuilt
 
 
+_cached_client: genai.Client | None = None
+_cached_api_key: str | None = None
+
+
+def get_model_id() -> str:
+    return (os.getenv("GEMINI_MODEL") or MODEL_ID).strip() or MODEL_ID
+
+
 def get_client() -> genai.Client:
-    """Official google-genai client. Reads GEMINI_API_KEY or GOOGLE_API_KEY from the environment."""
-    return genai.Client()
+    """Official google-genai client cached so httpx transport stays open across calls."""
+    global _cached_client, _cached_api_key
+    api_key = (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip() or None
+    if _cached_client is None or api_key != _cached_api_key:
+        _cached_client = genai.Client(api_key=api_key) if api_key else genai.Client()
+        _cached_api_key = api_key
+    return _cached_client
 
 
 def _state_name(uploaded_file) -> str:
@@ -354,8 +368,9 @@ def _extract_from_local_video(video_path: str, caption: str, creator: str | None
             Caption: {caption or 'No caption provided.'}
             Extract the structured recipe from the video, audio, and caption.
             """
+        model_id = get_model_id()
         response = client.models.generate_content(
-            model=MODEL_ID,
+            model=model_id,
             contents=[uploaded_file, prompt],
             config=types.GenerateContentConfig(
                 system_instruction=SYSTEM_PROMPT,
@@ -366,7 +381,7 @@ def _extract_from_local_video(video_path: str, caption: str, creator: str | None
         )
         if not response.text:
             raise RuntimeError("Gemini returned an empty extraction")
-        data = ExtractedRecipe.model_validate_json(response.text)
+        data = ExtractedRecipe.model_validate_json(clean_json_text(response.text))
         if creator and not data.creator_handle:
             data.creator_handle = creator
         return {"status": "ok", "recipe": data.model_dump(), "raw_caption": caption}
@@ -393,8 +408,10 @@ def _recipe_from_caption(caption: str, creator: str | None, user_categories: lis
 
 
 def _generate_recipe(contents: list) -> ExtractedRecipe:
-    response = get_client().models.generate_content(
-        model=MODEL_ID,
+    client = get_client()
+    model_id = get_model_id()
+    response = client.models.generate_content(
+        model=model_id,
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=SYSTEM_PROMPT,
@@ -405,7 +422,7 @@ def _generate_recipe(contents: list) -> ExtractedRecipe:
     )
     if not response.text:
         raise RuntimeError("Gemini returned an empty extraction")
-    return ExtractedRecipe.model_validate_json(response.text)
+    return ExtractedRecipe.model_validate_json(clean_json_text(response.text))
 
 
 def _try_apify_recipe(

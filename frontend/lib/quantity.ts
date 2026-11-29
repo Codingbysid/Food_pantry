@@ -83,13 +83,37 @@ export function calculateRemaining(
   const u = parseFloat(String(usageQty));
   if (isNaN(a) || isNaN(u)) return null;
 
-  let aBase = a;
-  let uBase = u;
-  const aUnit = availUnit.toLowerCase();
-  const uUnit = usageUnit.toLowerCase();
+  const aUnit = availUnit.trim().toLowerCase();
+  const uUnit = usageUnit.trim().toLowerCase();
 
-  const isMass = ["g", "kg"].includes(aUnit) && ["g", "kg"].includes(uUnit);
-  const isVol = ["ml", "l"].includes(aUnit) && ["ml", "l"].includes(uUnit);
+  const massFactor: Record<string, number> = { g: 1, gram: 1, grams: 1, kg: 1000, kilogram: 1000, kilograms: 1000 };
+  const volFactor: Record<string, number> = {
+    ml: 1,
+    milliliter: 1,
+    millilitre: 1,
+    milliliters: 1,
+    millilitres: 1,
+    l: 1000,
+    liter: 1000,
+    litre: 1000,
+    liters: 1000,
+    litres: 1000,
+    tsp: 5,
+    teaspoon: 5,
+    teaspoons: 5,
+    tbsp: 15,
+    tbs: 15,
+    tablespoon: 15,
+    tablespoons: 15,
+    "fl oz": 29.57,
+    floz: 29.57,
+    "fl. oz.": 29.57,
+    cup: 240,
+    cups: 240,
+  };
+
+  const isMass = aUnit in massFactor && uUnit in massFactor;
+  const isVol = aUnit in volFactor && uUnit in volFactor;
   const isCount = aUnit === "count" && uUnit === "count";
 
   if (!isMass && !isVol && !isCount && aUnit !== uUnit) {
@@ -97,22 +121,18 @@ export function calculateRemaining(
   }
 
   if (isMass) {
-    if (aUnit === "kg") aBase = a * 1000;
-    if (uUnit === "kg") uBase = u * 1000;
-    const diff = aBase - uBase;
+    const diff = a * massFactor[aUnit] - u * massFactor[uUnit];
     if (diff <= 0) return { remaining: "0", unit: availUnit, isOut: true };
-    if (availUnit === "kg" && diff >= 1000) {
+    if (aUnit === "kg" && diff >= 1000) {
       return { remaining: String(Math.round((diff / 1000) * 100) / 100), unit: "kg", isOut: false };
     }
     return { remaining: String(Math.round(diff * 100) / 100), unit: "g", isOut: false };
   }
 
   if (isVol) {
-    if (aUnit === "l") aBase = a * 1000;
-    if (uUnit === "l") uBase = u * 1000;
-    const diff = aBase - uBase;
+    const diff = a * volFactor[aUnit] - u * volFactor[uUnit];
     if (diff <= 0) return { remaining: "0", unit: availUnit, isOut: true };
-    if (availUnit === "l" && diff >= 1000) {
+    if (diff >= 1000) {
       return { remaining: String(Math.round((diff / 1000) * 100) / 100), unit: "L", isOut: false };
     }
     return { remaining: String(Math.round(diff * 100) / 100), unit: "ml", isOut: false };

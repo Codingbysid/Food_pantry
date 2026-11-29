@@ -1,17 +1,25 @@
 """Decimal quantities for pantry stock.
 
 Exact amounts stay optional. "Enough", "low", and "out" are never turned into numbers.
-Mass and volume convert only inside their own family. Cups, spoons, and unnamed packs do not.
+Mass (g, kg) and volume (ml, L, tsp, tbsp, fl oz, cup) convert strictly inside their own family.
 """
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Optional
 
 UNITS = ("g", "kg", "ml", "L", "count")
+_CULINARY_VOLUME_UNITS = {"tsp", "tbsp", "fl oz", "cup"}
 STATUSES = ("enough", "low", "out", "unknown")
 
 _MASS = {"g": Decimal(1), "kg": Decimal(1000)}
-_VOLUME = {"ml": Decimal(1), "l": Decimal(1000)}
+_VOLUME = {
+    "ml": Decimal("1"),
+    "l": Decimal("1000"),
+    "tsp": Decimal("5"),
+    "tbsp": Decimal("15"),
+    "fl oz": Decimal("29.57"),
+    "cup": Decimal("240"),
+}
 _COUNT = {"count": Decimal(1)}
 _UNIT_ALIASES = {
     "g": "g",
@@ -30,6 +38,20 @@ _UNIT_ALIASES = {
     "litre": "L",
     "liters": "L",
     "litres": "L",
+    "tsp": "tsp",
+    "teaspoon": "tsp",
+    "teaspoons": "tsp",
+    "tbsp": "tbsp",
+    "tbs": "tbsp",
+    "tablespoon": "tbsp",
+    "tablespoons": "tbsp",
+    "fl oz": "fl oz",
+    "fl. oz.": "fl oz",
+    "floz": "fl oz",
+    "fluid ounce": "fl oz",
+    "fluid ounces": "fl oz",
+    "cup": "cup",
+    "cups": "cup",
     "count": "count",
     "egg": "count",
     "eggs": "count",
@@ -137,8 +159,17 @@ def scale_amount(quantity, unit: str, recipe_servings, chosen_servings) -> tuple
 
 def _number_token(token: str) -> Optional[Decimal]:
     text = token.strip().replace(",", "")
-    if not text or any(mark in text for mark in ("-", "–", "—", "/")):
+    if not text or any(mark in text for mark in ("-", "–", "—")):
         return None
+    if "/" in text:
+        parts = text.split("/", 1)
+        if len(parts) != 2 or not parts[0].strip().isdigit() or not parts[1].strip().isdigit():
+            return None
+        num = Decimal(parts[0].strip())
+        den = Decimal(parts[1].strip())
+        if den <= 0 or num < 0:
+            return None
+        return num / den
     try:
         amount = Decimal(text)
     except InvalidOperation:
@@ -146,6 +177,53 @@ def _number_token(token: str) -> Optional[Decimal]:
     if amount < 0:
         return None
     return amount
+
+
+def normalize_storage_amount(quantity, unit: str) -> tuple[str, str]:
+    """Convert culinary volume units (tsp, tbsp, fl oz, cup) to canonical storage units (ml/L)."""
+    canon = canonical_unit(unit)
+    if canon in _CULINARY_VOLUME_UNITS:
+        base, family = to_base(quantity, canon)
+        amt, storage_unit = from_base(base, family)
+        return format_decimal(amt), storage_unit
+    return format_decimal(D(quantity)), canon or unit
+
+
+def _parse_amount_and_unit(raw: str) -> Optional[tuple[Decimal, str]]:
+    import re
+
+    parts = raw.replace("×", "x").split()
+    if not parts:
+        return None
+    # Mixed number: "1 1/2 cups"
+    if len(parts) >= 3 and parts[0].isdigit() and "/" in parts[1]:
+        whole = _number_token(parts[0])
+        frac = _number_token(parts[1])
+        if whole is not None and frac is not None:
+            two_word = canonical_unit(" ".join(parts[2:4])) if len(parts) >= 4 else None
+            unit = two_word or canonical_unit(parts[2])
+            if unit:
+                return whole + frac, unit
+    amount = None
+    unit_token = ""
+    if len(parts) == 1:
+        match = re.match(r"^(\d+(?:\.\d+)?)\s*([A-Za-z]+)$", parts[0])
+        if match:
+            amount = _number_token(match.group(1))
+            unit_token = match.group(2)
+        else:
+            amount = _number_token(parts[0])
+    elif len(parts) >= 2:
+        amount = _number_token(parts[0])
+        if amount is not None and len(parts) >= 3:
+            two_word_unit = canonical_unit(f"{parts[1]} {parts[2]}")
+            if two_word_unit:
+                return amount, two_word_unit
+        unit_token = parts[1]
+    unit = canonical_unit(unit_token) if unit_token else None
+    if amount is not None and unit:
+        return amount, unit
+    return None
 
 
 def interpret_label(label: Optional[str]) -> dict:
@@ -171,29 +249,17 @@ def interpret_label(label: Optional[str]) -> dict:
             "quantity_label": None,
         }
 
-    import re
-    parts = raw.replace("×", "x").split()
-    amount = None
-    unit_token = ""
-    if len(parts) == 1:
-        match = re.match(r"^(\d+(?:\.\d+)?)\s*([A-Za-z]+)$", parts[0])
-        if match:
-            amount = _number_token(match.group(1))
-            unit_token = match.group(2)
-        else:
-            amount = _number_token(parts[0])
-    elif len(parts) >= 2:
-        amount = _number_token(parts[0])
-        unit_token = parts[1]
-    unit = canonical_unit(unit_token) if unit_token else None
-    if amount is not None and unit:
+    parsed = _parse_amount_and_unit(raw)
+    if parsed is not None:
+        amount, unit = parsed
+        norm_qty, norm_unit = normalize_storage_amount(amount, unit)
         return {
             "tracking_mode": "exact",
-            "quantity": format_decimal(amount),
-            "unit": unit,
+            "quantity": norm_qty,
+            "unit": norm_unit,
             "stock_status": "out" if amount == 0 else "enough",
             "quantity_needs_review": False,
-            "quantity_label": f"{format_decimal(amount)} {unit}",
+            "quantity_label": f"{norm_qty} {norm_unit}",
         }
     return {
         "tracking_mode": "approximate",
@@ -228,20 +294,20 @@ def display_stock(row: dict) -> str:
 
 
 def parse_recipe_amount(quantity, unit) -> Optional[tuple[str, str]]:
-    """A recipe amount we can compare. Anything else stays unknown."""
+    """A recipe amount we can compare. Keeps recipe units (e.g. tbsp, cup) intact for display/conversion."""
     unit_text = (unit or "").strip()
     quantity_text = "" if quantity is None else str(quantity).strip()
     if unit_text and quantity_text:
-        parsed = interpret_label(f"{quantity_text} {unit_text}")
-        if parsed["tracking_mode"] == "exact":
-            return parsed["quantity"], parsed["unit"]
-        compact = interpret_label(quantity_text)
-        if compact["tracking_mode"] == "exact" and canonical_unit(unit_text):
-            return compact["quantity"], canonical_unit(unit_text)
+        parsed = _parse_amount_and_unit(f"{quantity_text} {unit_text}")
+        if parsed is not None:
+            return format_decimal(parsed[0]), parsed[1]
+        compact = _parse_amount_and_unit(quantity_text)
+        if compact is not None and canonical_unit(unit_text):
+            return format_decimal(compact[0]), canonical_unit(unit_text)
         return None
-    parsed = interpret_label(quantity_text)
-    if parsed["tracking_mode"] == "exact":
-        return parsed["quantity"], parsed["unit"]
+    parsed = _parse_amount_and_unit(quantity_text)
+    if parsed is not None:
+        return format_decimal(parsed[0]), parsed[1]
     return None
 
 
@@ -429,14 +495,6 @@ _UNCONVERTED_UNIT_WORDS = {
     "oz",
     "lb",
     "lbs",
-    "cup",
-    "cups",
-    "tbsp",
-    "tsp",
-    "tablespoon",
-    "tablespoons",
-    "teaspoon",
-    "teaspoons",
     "carton",
     "cartons",
     "pack",
@@ -628,13 +686,14 @@ def stock_fields_from_input(data: dict) -> dict:
                         resolved = "enough"
             except QuantityError:
                 pass
+        norm_qty, norm_unit = normalize_storage_amount(amount, unit)
         return {
             "tracking_mode": "exact",
-            "quantity": format_decimal(amount),
-            "unit": unit,
+            "quantity": norm_qty,
+            "unit": norm_unit,
             "stock_status": resolved,
             "quantity_needs_review": False,
-            "quantity_label": f"{format_decimal(amount)} {unit}",
+            "quantity_label": f"{norm_qty} {norm_unit}",
         }
     if status in {"enough", "low", "out"} or (data.get("quantity_label") or "").strip().lower() in {"enough", "low", "out"}:
         label = status or (data.get("quantity_label") or "").strip().lower()

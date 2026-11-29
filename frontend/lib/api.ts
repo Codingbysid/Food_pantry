@@ -450,6 +450,8 @@ export function cookUndo(eventId: string) {
 
 export function addDeficitsToShopping(recipeId: string, servings: number, lines: {
   name: string;
+  role?: string | null;
+  selected?: boolean;
   required_quantity?: string | number | null;
   required_unit?: string | null;
   purchase_quantity?: string | number | null;

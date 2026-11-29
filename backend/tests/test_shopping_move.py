@@ -230,6 +230,41 @@ class ShoppingMoveTests(unittest.TestCase):
         self.assertEqual(fridge_items[0]["storage"], "fridge")
         self.assertEqual(self.client.get("/api/shopping-list").json(), [])
 
+    def test_from_deficits_excludes_water_and_skips_unchecked_optional_items(self):
+        self.store.tables["shopping_list"] = []
+        resp = self.client.post(
+            "/api/shopping-list/from-deficits",
+            json={
+                "recipe_id": "recipe-rigatoni",
+                "servings": 2,
+                "lines": [
+                    {"name": "Reserved pasta water", "role": "flexible"},
+                    {"name": "boiling water", "role": "core"},
+                    {"name": "Ricotta (optional)", "role": "garnish"},
+                    {"name": "cherry tomatoes", "role": "core", "required_quantity": "250", "required_unit": "g"},
+                ],
+            },
+        )
+        self.assertEqual(resp.status_code, 200, resp.text)
+        added_names = [row["name"] for row in self.store.tables["shopping_list"]]
+        self.assertEqual(added_names, ["cherry tomatoes"])
+
+        # Explicit opt-in selected=True allows optional ricotta to be added
+        resp_opt = self.client.post(
+            "/api/shopping-list/from-deficits",
+            json={
+                "recipe_id": "recipe-rigatoni",
+                "servings": 2,
+                "lines": [
+                    {"name": "Reserved pasta water", "role": "flexible", "selected": True},
+                    {"name": "Ricotta", "role": "garnish", "selected": True},
+                ],
+            },
+        )
+        self.assertEqual(resp_opt.status_code, 200)
+        added_after_opt = [row["name"] for row in self.store.tables["shopping_list"]]
+        self.assertEqual(added_after_opt, ["cherry tomatoes", "Ricotta"])
+
 
 if __name__ == "__main__":
     unittest.main()

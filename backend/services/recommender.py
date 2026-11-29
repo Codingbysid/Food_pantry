@@ -2,7 +2,15 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel
 
-from services.identity import available_swap, identity, known_conflicts, label_is_unverified, matching_items
+from services.identity import (
+    available_swap,
+    family_swap,
+    identity,
+    is_non_purchasable,
+    known_conflicts,
+    label_is_unverified,
+    matching_items,
+)
 from services.quantity import assess_stock, parse_recipe_amount
 
 BucketType = Literal[
@@ -118,6 +126,9 @@ def rank_recipes_for_tonight(
             name = ingredient.get("name") or ""
             role = ingredient.get("role") or "core"
             label = _label(ingredient)
+            if is_non_purchasable(name):
+                matched.append(label)
+                continue
             conflicts.extend(f"{name}: {reason}" for reason in known_conflicts(name, allergies, dietary_rules))
             owned = _on_hand(matching_items(name, pantry_items))
             if owned:
@@ -152,11 +163,19 @@ def rank_recipes_for_tonight(
             if role == "garnish":
                 missing_garnish.append(label)
                 continue
-            replacement = available_swap(name, _on_hand(pantry_items)) if role == "flexible" else None
+            on_hand_items = _on_hand(pantry_items)
+            replacement = family_swap(name, on_hand_items) or (
+                available_swap(name, on_hand_items) if role == "flexible" else None
+            )
             if replacement:
                 required = parse_recipe_amount(ingredient.get("quantity"), ingredient.get("unit"))
                 swap_amount = assess_stock(required, [replacement])
-                if swap_amount["state"] == "enough":
+                replacement_approx = (
+                    replacement.get("tracking_mode") != "exact"
+                    and str(replacement.get("stock_status") or replacement.get("quantity_label") or "").lower()
+                    in {"enough", "low"}
+                )
+                if swap_amount["state"] == "enough" or replacement_approx or required is None:
                     swap_plan.append(f"Use {replacement.get('name')} instead of {name.strip()}.")
                 else:
                     quantity_checks.append(

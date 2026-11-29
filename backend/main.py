@@ -15,12 +15,12 @@ from auth import get_current_user_id
 from schemas import IngestUrlRequest, RecipeCreate
 from schemas_adapt import AdaptRecipeRequest, PostCookRequest, SaveAdaptationRequest, UnifiedChatRequest
 from schemas_pantry import BulkConfirmRequest, PantryItemUpdate, PantryMatchRequest, StaplesSyncRequest
-from services.identity import identity, same_identity
+from services.identity import identity, is_non_purchasable, same_identity
 from services.inventory import restock, visible_to
 from services.quantity import QuantityError, parse_item_input, stock_fields_from_input
 from routes_inventory import router as inventory_router
 from routes_shopping import router as shopping_router
-from services.adapter import adapt_recipe_with_pantry, suggest_dishes_from_pantry
+from services.adapter import adapt_recipe_with_pantry, get_model_id, suggest_dishes_from_pantry
 from services.extractor import (
     extract_recipe_from_fallback,
     extract_recipe_from_reel,
@@ -273,6 +273,17 @@ def _load_user_pantry_and_profile(supabase, user_id: Optional[str]) -> tuple[lis
     return pantry, profile
 
 
+def _log_ai_error(request: Request, exc: Exception) -> None:
+    logger.error(
+        "request_id=%s path=%s model=%s error_type=%s error=%s",
+        _resolve_request_id(request),
+        request.url.path,
+        get_model_id(),
+        type(exc).__name__,
+        exc,
+    )
+
+
 @app.post("/api/recipes/{recipe_id}/adapt")
 def adapt_saved_recipe(
     recipe_id: str,
@@ -296,12 +307,7 @@ def adapt_saved_recipe(
             current,
         )
     except Exception as exc:
-        logger.error(
-            "request_id=%s path=%s error=%r",
-            _resolve_request_id(request),
-            request.url.path,
-            exc,
-        )
+        _log_ai_error(request, exc)
         raise HTTPException(
             status_code=502,
             detail="Could not adapt that recipe right now. Please try again in a moment.",
@@ -357,12 +363,7 @@ def chat_endpoint(
                 current,
             )
         except Exception as exc:
-            logger.error(
-                "request_id=%s path=%s error=%r",
-                _resolve_request_id(request),
-                request.url.path,
-                exc,
-            )
+            _log_ai_error(request, exc)
             raise HTTPException(
                 status_code=502,
                 detail="Could not adapt that recipe right now. Please try again in a moment.",
@@ -403,12 +404,7 @@ def chat_endpoint(
             body.chat_history,
         )
     except Exception as exc:
-        logger.error(
-            "request_id=%s path=%s error=%r",
-            _resolve_request_id(request),
-            request.url.path,
-            exc,
-        )
+        _log_ai_error(request, exc)
         raise HTTPException(
             status_code=502,
             detail="Could not generate pantry meal ideas right now. Please try again in a moment.",
@@ -543,6 +539,7 @@ def _pantry_row(item, user_id: Optional[str] = None) -> dict:
 
 @app.post("/api/pantry/parse")
 async def parse_pantry(
+    request: Request,
     text_input: Optional[str] = Form(None),
     image: Optional[UploadFile] = File(None),
 ):
@@ -559,6 +556,7 @@ async def parse_pantry(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except Exception as exc:
+        _log_ai_error(request, exc)
         raise HTTPException(
             status_code=502,
             detail="Could not read that photo or list. Try a clearer picture or paste the items.",
@@ -625,6 +623,8 @@ def confirm_groceries(body: BulkConfirmRequest, user_id: Optional[str] = Depends
     else:
         payload = []
         for item in rows:
+            if is_non_purchasable(item.name):
+                continue
             stock = _pantry_row(item, user_id)
             is_exact = stock.get("tracking_mode") == "exact"
             payload.append(
@@ -642,6 +642,8 @@ def confirm_groceries(body: BulkConfirmRequest, user_id: Optional[str] = Depends
                     **({"user_id": user_id} if user_id else {}),
                 }
             )
+        if not payload:
+            return {"destination": body.destination, "items": []}
         result = supabase.table("shopping_list").insert(payload).execute()
     return {"destination": body.destination, "items": result.data or []}
 

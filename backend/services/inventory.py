@@ -8,7 +8,7 @@ restore an old snapshot over later purchases.
 from typing import Optional
 from uuid import uuid4
 
-from services.identity import identity, matching_items
+from services.identity import family_swap, identity, is_non_purchasable, is_optional_ingredient, matching_items
 from services.quantity import (
     QuantityError,
     add_amounts,
@@ -149,13 +149,50 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
     lines = []
     for key in order:
         slot = totals[key]
+        required = None if slot["unparsed"] else slot["required"]
+        non_purchasable = is_non_purchasable(slot["name"])
+        is_optional = False if non_purchasable else is_optional_ingredient(slot["name"], slot["role"])
+
+        if non_purchasable:
+            lines.append(
+                {
+                    "ingredient": slot["name"],
+                    "role": slot["role"],
+                    "state": "enough",
+                    "detail": "Tap or cooking water — not tracked in pantry.",
+                    "required_quantity": None if not required else required[0],
+                    "required_unit": None if not required else required[1],
+                    "pantry_item_id": None,
+                    "available_quantity": None,
+                    "available_unit": None,
+                    "shortfall_quantity": None,
+                    "shortfall_unit": None,
+                    "tracking_mode": None,
+                    "stock_status": None,
+                    "scaled": slot["scaled"] and not slot["unparsed"],
+                    "unit_mismatch": False,
+                    "unknown_quantity": False,
+                    "warnings": [],
+                    "current_stock": "Tap / cooking liquid",
+                    "projected_quantity": None,
+                    "projected_unit": None,
+                    "projected_stock": "Not tracked",
+                    "non_purchasable": True,
+                    "is_optional": False,
+                    "default_selected_for_shopping": False,
+                    "swap_with": None,
+                    "swap_pantry_item_id": None,
+                }
+            )
+            continue
+
         owned = matching_items(slot["name"], visible)
         if slot["unparsed"]:
             assessment = assess_stock(None, owned)
         else:
             assessment = assess_stock(slot["required"], owned)
         batch = assessment.get("batch")
-        required = None if slot["unparsed"] else slot["required"]
+        swap_item = None if owned else family_swap(slot["name"], visible)
         batch_mode = None
         avail_q = None
         avail_u = None
@@ -191,8 +228,8 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
         projected_q: Optional[str] = None
         projected_u: Optional[str] = None
         if not batch:
-            current_stock = "Not in pantry"
-            projected_stock = "Not in pantry"
+            current_stock = f"Swap available: {swap_item.get('name')}" if swap_item else "Not in pantry"
+            projected_stock = f"Swap with {swap_item.get('name')}" if swap_item else "Not in pantry"
         elif batch_mode == "exact" and avail_q is not None and avail_u:
             current_stock = f"{avail_q} {avail_u}"
             if not unit_mismatch and required is not None:
@@ -221,6 +258,8 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
             )
             projected_stock = "Choose status after cooking"
 
+        default_selected = line_state in {"missing", "short"} and not is_optional and not bool(swap_item)
+
         lines.append(
             {
                 "ingredient": slot["name"],
@@ -244,6 +283,11 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "projected_quantity": projected_q,
                 "projected_unit": projected_u,
                 "projected_stock": projected_stock,
+                "non_purchasable": False,
+                "is_optional": is_optional,
+                "default_selected_for_shopping": default_selected,
+                "swap_with": swap_item.get("name") if swap_item else None,
+                "swap_pantry_item_id": swap_item.get("id") if swap_item else None,
             }
         )
     ready = not any(

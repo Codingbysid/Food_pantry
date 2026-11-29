@@ -87,6 +87,11 @@ export type PlanMealLine = {
   proposed_usage?: string | null;
   proposed_unit?: string | null;
   approximate_status?: "unchanged" | "enough" | "low" | "out";
+  non_purchasable?: boolean;
+  is_optional?: boolean;
+  default_selected_for_shopping?: boolean;
+  swap_with?: string | null;
+  swap_pantry_item_id?: string | null;
 };
 
 export type MealPlanResult = {
@@ -97,6 +102,57 @@ export type MealPlanResult = {
   unscaled: string[];
   lines: PlanMealLine[];
 };
+
+const NON_PURCHASABLE_SET = new Set([
+  "water",
+  "tap water",
+  "warm water",
+  "hot water",
+  "cold water",
+  "boiling water",
+  "lukewarm water",
+  "ice water",
+  "filtered water",
+  "drinking water",
+  "salted water",
+  "room temperature water",
+  "pasta water",
+  "reserved pasta water",
+  "pasta cooking water",
+  "starchy pasta water",
+  "noodle water",
+  "reserved noodle water",
+  "noodle cooking water",
+  "cooking water",
+  "boiling pasta water",
+  "steaming water",
+  "soaking water",
+  "ice",
+  "ice cube",
+  "ice cubes",
+  "crushed ice",
+]);
+
+export function isNonPurchasableItem(name: string): boolean {
+  const cleaned = (name || "")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .split(",")[0]
+    .replace(/^\d+[\d./]*\s*/, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return false;
+  if (NON_PURCHASABLE_SET.has(cleaned)) return true;
+  return /^(?:reserved\s+)?(?:pasta|noodle|cooking|boiling|tap|warm|hot|cold|ice|salted|starchy)\s+water$/.test(
+    cleaned,
+  );
+}
+
+export function isOptionalRecipeItem(name: string, role?: string | null): boolean {
+  const r = (role || "").trim().toLowerCase();
+  if (r === "garnish" || r === "optional") return true;
+  return /\b(?:optional|for garnish|to garnish|for serving|to serve)\b/i.test(name || "");
+}
 
 export const STORAGE_OPTIONS: StoragePlace[] = ["fridge", "freezer", "pantry"];
 

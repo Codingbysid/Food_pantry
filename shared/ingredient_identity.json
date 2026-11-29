@@ -8,9 +8,13 @@
     "clove garlic": "garlic",
     "cloves garlic": "garlic",
     "yellow onion": "onion",
+    "yellow onions": "onion",
     "red onion": "onion",
+    "red onions": "onion",
     "white onion": "onion",
+    "white onions": "onion",
     "brown onion": "onion",
+    "brown onions": "onion",
     "curd": "yogurt",
     "dahi": "yogurt",
     "plain yogurt": "yogurt",
@@ -29,11 +33,73 @@
     "whipping cream": "cream",
     "whole milk": "milk",
     "full fat milk": "milk",
+    "extra virgin olive oil": "olive oil",
+    "extra-virgin olive oil": "olive oil",
+    "evoo": "olive oil",
+    "roma tomatoes": "roma tomato",
+    "cherry tomatoes": "cherry tomato",
+    "plum tomatoes": "plum tomato",
+    "grape tomatoes": "grape tomato",
     "aubergine": "eggplant",
     "courgette": "zucchini",
     "prawns": "shrimp",
     "minced beef": "beef",
     "ground beef": "beef"
+  },
+  "families": {
+    "pasta": [
+      "rigatoni",
+      "penne",
+      "spaghetti",
+      "fusilli",
+      "fettuccine",
+      "linguine",
+      "macaroni",
+      "farfalle",
+      "rotini",
+      "orecchiette",
+      "tagliatelle",
+      "bucatini"
+    ],
+    "tomato": [
+      "cherry tomato",
+      "roma tomato",
+      "plum tomato",
+      "grape tomato",
+      "vine tomato",
+      "san marzano tomato",
+      "canned tomato"
+    ],
+    "rice": [
+      "basmati rice",
+      "jasmine rice",
+      "long grain rice",
+      "short grain rice",
+      "white rice",
+      "arborio rice"
+    ],
+    "chicken": [
+      "chicken breast",
+      "chicken thigh",
+      "chicken tender",
+      "chicken drumstick"
+    ],
+    "noodle": [
+      "noodles",
+      "dan dan noodle",
+      "egg noodle",
+      "wheat noodle",
+      "ramen noodle",
+      "udon noodle"
+    ],
+    "oil": [
+      "olive oil",
+      "vegetable oil",
+      "canola oil",
+      "sunflower oil",
+      "avocado oil",
+      "neutral oil"
+    ]
   },
   "swaps": {
     "cream": ["yogurt", "milk"],

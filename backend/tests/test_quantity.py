@@ -34,12 +34,16 @@ class QuantityArithmeticTests(unittest.TestCase):
         self.assertEqual(dimension("kg"), "mass")
         self.assertEqual(dimension("ml"), "volume")
         self.assertEqual(dimension("L"), "volume")
+        self.assertEqual(dimension("cups"), "volume")
+        self.assertEqual(dimension("tablespoon"), "volume")
+        self.assertEqual(dimension("tsp"), "volume")
+        self.assertEqual(dimension("fl oz"), "volume")
         self.assertEqual(dimension("count"), "count")
 
         with self.assertRaises(QuantityError):
-            dimension("cups")
+            dimension("pinches")
         with self.assertRaises(QuantityError):
-            dimension("tablespoon")
+            dimension("bunch")
 
     def test_to_base_and_from_base(self):
         # Mass
@@ -211,11 +215,22 @@ class QuantityArithmeticTests(unittest.TestCase):
         res = assess_stock(("750", "g"), [{"quantity": "1", "unit": "kg", "stock_status": "enough"}])
         self.assertEqual(res["state"], "enough")
 
-        # 4. Incompatible units (e.g. recipe says 2 cups or recipe amount unparseable)
-        unparseable = parse_recipe_amount("2", "cups")
+        # 4. Unconvertible vague units (e.g. pinches) vs culinary volume conversions (2 tbsp = 30 ml)
+        unparseable = parse_recipe_amount("2", "pinches")
         self.assertIsNone(unparseable)
         res = assess_stock(None, [{"quantity": "500", "unit": "g", "stock_status": "enough"}])
         self.assertEqual(res["state"], "check")
+
+        tbsp_req = parse_recipe_amount("2", "tbsp")
+        self.assertEqual(tbsp_req, ("2", "tbsp"))
+        res_olive = assess_stock(tbsp_req, [{"quantity": "500", "unit": "ml", "stock_status": "enough"}])
+        self.assertEqual(res_olive["state"], "enough")
+        qty_after_tbsp, unit_after_tbsp = subtract_amounts("500", "ml", "2", "tbsp")
+        self.assertEqual((qty_after_tbsp, unit_after_tbsp), ("470", "ml"))
+        qty_after_cup, unit_after_cup = subtract_amounts("500", "ml", "1", "cup")
+        self.assertEqual((qty_after_cup, unit_after_cup), ("260", "ml"))
+        qty_after_floz, unit_after_floz = subtract_amounts("500", "ml", "2", "fl oz")
+        self.assertEqual((qty_after_floz, unit_after_floz), ("440.86", "ml"))
 
         # 5. Approximate stock check
         res_approx = assess_stock(("250", "g"), [{"stock_status": "enough"}])

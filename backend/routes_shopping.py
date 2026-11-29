@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 
 from auth import get_current_user_id
 from schemas_pantry import ShoppingItemUpdate, ShoppingTransferRequest
-from services.identity import identity, matching_items
+from services.identity import identity, is_non_purchasable, is_optional_ingredient, matching_items
 from services.inventory import restock, visible_to
 from services.pantry_parser import detect_storage
 from services.quantity import (
@@ -56,6 +56,22 @@ def _user(user_id: Optional[str]) -> Optional[str]:
 
 def _clean_name(value: str) -> str:
     return " ".join((value or "").strip().split())
+
+
+def filter_recipe_shopping_lines(lines: list[dict]) -> list[dict]:
+    """Exclude non-purchasable water/ice items and unchecked optional/garnish ingredients."""
+    kept: list[dict] = []
+    for line in lines:
+        name = " ".join((line.get("name") or "").split())
+        if not name or is_non_purchasable(name):
+            continue
+        selected = line.get("selected")
+        if selected is False:
+            continue
+        if selected is None and is_optional_ingredient(name, line.get("role")):
+            continue
+        kept.append(line)
+    return kept
 
 
 def _infer_use_soon(name: str, storage: StorageLocation) -> bool:

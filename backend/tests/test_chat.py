@@ -229,6 +229,30 @@ class DualModeChatTests(unittest.TestCase):
         self.assertEqual(body["suggestions"][0]["source_type"], "saved_recipe")
         self.assertEqual(body["adaptation"]["source_type"], "saved_recipe")
 
+    def test_get_client_reuses_open_instance_and_clean_json_text_strips_fences(self):
+        from services import adapter
+
+        adapter._cached_client = None
+        adapter._cached_api_key = None
+        fake_client = object()
+        with patch.dict(os.environ, {"GEMINI_API_KEY": "test-key-1"}, clear=False), patch(
+            "services.adapter.genai.Client", return_value=fake_client
+        ) as ctor:
+            c1 = adapter.get_client()
+            c2 = adapter.get_client()
+            self.assertIs(c1, fake_client)
+            self.assertIs(c2, fake_client)
+            ctor.assert_called_once()
+
+        fenced = '```json\n{"assistant_reply": "Try pasta!", "suggestions": []}\n```'
+        parsed = adapter.parse_structured_output(
+            fenced,
+            adapter.PantryChatLLMResponse,
+            "test_fence",
+            "gemini-3.8-flash",
+        )
+        self.assertEqual(parsed.assistant_reply, "Try pasta!")
+
 
 if __name__ == "__main__":
     unittest.main()

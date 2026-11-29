@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { confirmGroceries, tonightRecommendations } from "@/lib/api";
 import type { Recommendation, TonightBuckets } from "@/lib/adapt";
-import type { PantryDraft } from "@/lib/pantry";
+import { isNonPurchasableItem, type PantryDraft } from "@/lib/pantry";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { HomeTabs } from "./HomeTabs";
@@ -111,10 +111,11 @@ export function TonightScreen() {
   }, [activeTag]);
 
   async function addMissing(recipeId: string, items: string[]) {
-    if (items.length === 0 || addingId) return;
+    const purchasable = items.filter((name) => !isNonPurchasableItem(name));
+    if (purchasable.length === 0 || addingId) return;
     setAddingId(recipeId);
     setError("");
-    const drafts: PantryDraft[] = items.map((name) => ({
+    const drafts: PantryDraft[] = purchasable.map((name) => ({
       name,
       quantity_label: null,
       storage: "pantry",
