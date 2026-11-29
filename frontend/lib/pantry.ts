@@ -65,7 +65,7 @@ export type ShoppingItem = {
 export type PlanMealLine = {
   ingredient: string;
   role: string;
-  state: "enough" | "short" | "missing" | "check";
+  state: "enough" | "short" | "missing" | "check" | "unit_mismatch" | "unknown_quantity";
   detail: string;
   required_quantity: string | null;
   required_unit: string | null;
@@ -77,6 +77,13 @@ export type PlanMealLine = {
   tracking_mode: TrackingMode | null;
   stock_status: StockStatus | null;
   scaled: boolean;
+  unit_mismatch?: boolean;
+  unknown_quantity?: boolean;
+  warnings?: string[];
+  current_stock?: string;
+  projected_quantity?: string | null;
+  projected_unit?: string | null;
+  projected_stock?: string;
   proposed_usage?: string | null;
   proposed_unit?: string | null;
   approximate_status?: "unchanged" | "enough" | "low" | "out";

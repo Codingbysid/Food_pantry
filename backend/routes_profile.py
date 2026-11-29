@@ -3,6 +3,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from auth import get_current_user_id
+from services.inventory import visible_to
 
 router = APIRouter()
 
@@ -52,8 +53,8 @@ def _get_or_create_profile(user_id: Optional[str] = None) -> dict:
     query = supabase.table("user_profile").select("*")
     if user_id:
         query = query.eq("user_id", user_id)
-    existing = query.limit(1).execute()
-    rows = existing.data or []
+    existing = query.execute()
+    rows = [row for row in (existing.data or []) if visible_to(row, user_id)]
     if rows:
         return rows[0]
 

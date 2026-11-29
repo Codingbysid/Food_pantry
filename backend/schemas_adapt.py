@@ -58,6 +58,47 @@ class AdaptRecipeRequest(BaseModel):
     current_adaptation: Optional[AdaptationDiffResponse] = None
 
 
+class PantryDishSuggestion(BaseModel):
+    title: str = Field(..., description="Concrete dish title")
+    prep_time_minutes: Optional[int] = None
+    servings: int = 2
+    summary: str = Field(..., description="Why this works with the user's current pantry")
+    matched_pantry_items: list[str] = Field(
+        default_factory=list,
+        description="Exact ingredients already available in the user's pantry",
+    )
+    use_soon_used: list[str] = Field(
+        default_factory=list,
+        description="Use-soon pantry items featured in this dish",
+    )
+    optional_swaps_or_missing: list[str] = Field(
+        default_factory=list,
+        description="Optional additions or easy swaps if the user wants extra flavor",
+    )
+    ingredients: list[Ingredient]
+    steps: list[RecipeStep]
+    tags: list[str] = Field(default_factory=list)
+    allergy_warnings: list[str] = Field(default_factory=list)
+    source_type: Literal["ai_suggestion", "saved_recipe"] = "ai_suggestion"
+
+
+class PantryChatLLMResponse(BaseModel):
+    assistant_reply: str = Field(..., description="Concise, helpful culinary response")
+    suggestions: list[PantryDishSuggestion] = Field(
+        default_factory=list,
+        description="2 to 3 concrete dishes the user can cook right now from their pantry",
+    )
+    clarifying_question: Optional[str] = None
+
+
+class UnifiedChatRequest(BaseModel):
+    message: str
+    mode: Optional[Literal["pantry_cook", "adapt_saved"]] = None
+    recipe_id: Optional[str] = None
+    chat_history: list[ChatMessage] = Field(default_factory=list)
+    current_adaptation: Optional[AdaptationDiffResponse] = None
+
+
 class SaveAdaptationRequest(AdaptationDiffResponse):
     prompt_context: str = ""
 

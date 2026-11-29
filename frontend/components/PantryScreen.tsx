@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import {
-  addDeficitsToShopping,
+  addShoppingItem,
   confirmGroceries,
   deletePantryItem,
   listPantry,
@@ -18,6 +18,7 @@ import { STAPLES } from "@/lib/staples";
 import { Shell } from "./Shell";
 import { SkeletonCard } from "./SkeletonCard";
 import { StockSheet } from "./StockSheet";
+import { useToast } from "./ToastProvider";
 
 type Tab = "all" | "use_soon" | StoragePlace;
 type DraftRow = PantryDraft & { clientId: string };
@@ -99,6 +100,11 @@ export function PantryScreen() {
   const [staplesOpen, setStaplesOpen] = useState(false);
   const [savingStaples, setSavingStaples] = useState(false);
   const [stockSheetItem, setStockSheetItem] = useState<{ item: PantryItem; mode: "add" | "set" } | null>(null);
+  const [addingManual, setAddingManual] = useState(false);
+  const [addingToShoppingId, setAddingToShoppingId] = useState<string | null>(null);
+  const manualSubmitRef = useRef(false);
+  const toShoppingRef = useRef<string | null>(null);
+  const { toast } = useToast();
 
   async function load(nextTab = tab) {
     const rows = await listPantry(
@@ -195,16 +201,19 @@ export function PantryScreen() {
 
   async function addManual(event: FormEvent) {
     event.preventDefault();
+    if (manualSubmitRef.current) return;
     const name = manualName.trim();
     if (!name) {
       setError("Type an item name, such as eggs.");
       return;
     }
+    manualSubmitRef.current = true;
+    setAddingManual(true);
     setError("");
     const targetStorage: StoragePlace =
       tab === "fridge" || tab === "freezer" || tab === "pantry"
         ? tab
-        : /milk|yogurt|cream|cheese|butter|chicken|meat|fish|salmon|shrimp|egg|spinach|berry|berries|cilantro/i.test(name)
+        : /milk|yogurt|cream|cheese|butter|paneer|curd|tofu|chicken|meat|fish|salmon|shrimp|egg|spinach|berry|berries|cilantro/i.test(name)
         ? "fridge"
         : /frozen|ice cream/i.test(name)
         ? "freezer"
@@ -222,9 +231,15 @@ export function PantryScreen() {
         },
       ]);
       setManualName("");
+      toast(`Added to ${targetStorage}.`, "success");
       await load(tab);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add that item.");
+      const msg = err instanceof Error ? err.message : "Could not add that item.";
+      setError(msg);
+      toast(msg, "error");
+    } finally {
+      manualSubmitRef.current = false;
+      setAddingManual(false);
     }
   }
 
@@ -233,6 +248,9 @@ export function PantryScreen() {
     setEditDraft({
       name: item.name,
       quantity_label: item.quantity_label,
+      tracking_mode: item.tracking_mode,
+      quantity: item.quantity,
+      unit: item.unit,
       storage: item.storage,
       brand_variant: item.brand_variant,
       is_staple: item.is_staple,
@@ -346,8 +364,12 @@ export function PantryScreen() {
           aria-label="Add a pantry item without a photo"
           className="h-12 min-w-0 flex-1 rounded-2xl bg-white px-3 ring-1 ring-stone-200"
         />
-        <button type="submit" className="h-12 rounded-2xl bg-card px-4 text-sm font-semibold ring-1 ring-black/10">
-          Add
+        <button
+          type="submit"
+          disabled={addingManual}
+          className="h-12 rounded-2xl bg-card px-4 text-sm font-semibold ring-1 ring-black/10 disabled:opacity-50"
+        >
+          {addingManual ? "Adding…" : "Add"}
         </button>
       </form>
 
@@ -526,27 +548,41 @@ export function PantryScreen() {
                 </button>
                 <button
                   type="button"
+                  disabled={addingToShoppingId === item.id}
                   onClick={async () => {
+                    if (toShoppingRef.current === item.id) return;
+                    toShoppingRef.current = item.id;
+                    setAddingToShoppingId(item.id);
                     try {
-                      await addDeficitsToShopping("", 1, [
-                        {
-                          name: item.name,
-                          required_quantity: item.quantity,
-                          required_unit: item.unit,
-                          purchase_quantity: item.quantity,
-                          purchase_unit: item.unit,
-                        },
-                      ]);
+                      const numericQty =
+                        item.tracking_mode === "exact" && item.quantity !== null && item.quantity !== undefined && Number(item.quantity) > 0
+                          ? item.quantity
+                          : null;
+                      const unitForShop = numericQty !== null ? item.unit : null;
+                      await addShoppingItem(
+                        item.name,
+                        numericQty,
+                        unitForShop,
+                        item.storage,
+                        item.brand_variant,
+                      );
                       setError("");
-                      setNotice(`Added ${item.name} to shopping list.`);
+                      const msg = `Added ${item.name} to shopping list.`;
+                      setNotice(msg);
+                      toast(msg, "success");
                       setTimeout(() => setNotice(""), 3500);
                     } catch (err) {
-                      setError(err instanceof Error ? err.message : "Failed to add to shopping.");
+                      const msg = err instanceof Error ? err.message : "Failed to add to shopping.";
+                      setError(msg);
+                      toast(msg, "error");
+                    } finally {
+                      toShoppingRef.current = null;
+                      setAddingToShoppingId(null);
                     }
                   }}
-                  className="h-9 rounded-full bg-[#f6f1e8] px-3 text-xs font-semibold text-muted hover:text-ink"
+                  className="h-9 rounded-full bg-[#f6f1e8] px-3 text-xs font-semibold text-muted hover:text-ink disabled:opacity-50"
                 >
-                  + To shopping
+                  {addingToShoppingId === item.id ? "Adding…" : "+ To shopping"}
                 </button>
               </div>
             </li>

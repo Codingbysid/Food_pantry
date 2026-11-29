@@ -12,7 +12,16 @@ from schemas_pantry import (
     StockAmountRequest,
 )
 from services.inventory import confirm_cook, plan_meal, requirement_key, undo_cook, visible_to
-from services.quantity import QuantityError, add_amounts, format_decimal, stock_fields_from_input, D
+from services.pantry_parser import detect_storage
+from services.quantity import (
+    QuantityError,
+    add_amounts,
+    canonical_unit,
+    format_decimal,
+    parse_item_input,
+    stock_fields_from_input,
+    D,
+)
 
 router = APIRouter()
 
@@ -118,12 +127,12 @@ def cook_preview(body: MealPlanRequest, user_id: Optional[str] = Depends(get_cur
     pantry = _owned_pantry(_supabase(), user_id)
     plan = plan_meal([item.model_dump() for item in body.ingredients], pantry, body.recipe_servings, body.servings, user_id)
     for line in plan["lines"]:
-        if line["tracking_mode"] == "exact" and line.get("required_quantity"):
+        if line["tracking_mode"] == "exact" and not line.get("unit_mismatch") and line.get("required_quantity"):
             line["proposed_usage"] = line["required_quantity"]
             line["proposed_unit"] = line["required_unit"]
         else:
             line["proposed_usage"] = None
-            line["proposed_unit"] = None
+            line["proposed_unit"] = line.get("available_unit") if line["tracking_mode"] == "exact" else None
         line["approximate_status"] = "unchanged"
     return plan
 
@@ -144,11 +153,31 @@ def _persist(supabase, items: list[dict], events: list[dict], result: dict) -> N
 
 @router.post("/pantry/cook/confirm")
 def cook_confirm(body: CookConfirmRequest, user_id: Optional[str] = Depends(get_current_user_id)):
+    effective_key = (body.cook_event_id or body.idempotency_key or "").strip()
+    if not effective_key:
+        raise HTTPException(status_code=422, detail="A cook_event_id is required to confirm deductions.")
     supabase = _supabase()
 
+    owned_rows = _owned_pantry(supabase, user_id)
+    owned = {str(row.get("id")): row for row in owned_rows}
+    pre_snapshots = [
+        {
+            "pantry_item_id": row.get("id"),
+            "tracking_mode": row.get("tracking_mode") or (
+                "exact" if row.get("quantity") not in (None, "") and row.get("unit") else "approximate"
+            ),
+            "quantity": str(row.get("quantity")) if row.get("quantity") not in (None, "") else None,
+            "unit": row.get("unit"),
+            "stock_status": row.get("stock_status"),
+            "quantity_label": row.get("quantity_label"),
+        }
+        for line in body.lines
+        if not line.skip and (row := owned.get(str(line.pantry_item_id))) is not None
+    ]
+
     # Try RPC first. A number is only a deduction when that pantry row is exact.
-    owned = {str(row.get("id")): row for row in _owned_pantry(supabase, user_id)}
     lines_rpc = []
+    has_exact_status_override = False
     for line in body.lines:
         row = owned.get(str(line.pantry_item_id))
         line_dict = {
@@ -162,6 +191,9 @@ def cook_confirm(body: CookConfirmRequest, user_id: Optional[str] = Depends(get_
             line_dict["op"] = "deduct"
             line_dict["quantity"] = line.usage_quantity
             line_dict["unit"] = line.usage_unit or row.get("unit")
+        elif exact and line.approximate_status in {"low", "out"}:
+            has_exact_status_override = True
+            line_dict["op"] = "unchanged"
         elif line.approximate_status and line.approximate_status != "unchanged":
             line_dict["op"] = "status"
             line_dict["status"] = line.approximate_status
@@ -169,32 +201,50 @@ def cook_confirm(body: CookConfirmRequest, user_id: Optional[str] = Depends(get_
             line_dict["op"] = "unchanged"
         lines_rpc.append(line_dict)
 
-    try:
-        rpc_res = supabase.rpc(
-            "inventory_apply",
-            {
-                "p_user_id": user_id,
-                "p_key": body.idempotency_key,
-                "p_type": "cook_deduct",
-                "p_lines": lines_rpc,
-            },
-        ).execute()
-        if rpc_res.data:
-            data = rpc_res.data
-            if data.get("status") == "conflict":
-                conflicts = data.get("conflicts") or []
-                msg = conflicts[0].get("reason") if conflicts else "The pantry changed. Review it and try again."
-                raise HTTPException(status_code=409, detail=msg)
-            return {
-                "status": data.get("status"),
-                "event_id": data.get("event_id"),
-                "items": data.get("items") or [],
-            }
-    except Exception as exc:
-        if isinstance(exc, HTTPException):
-            raise
-        # RPC failed or not present, fall back to Python logic
-        pass
+    if not has_exact_status_override:
+        try:
+            rpc_res = supabase.rpc(
+                "inventory_apply",
+                {
+                    "p_user_id": user_id,
+                    "p_key": effective_key,
+                    "p_type": "cook_deduct",
+                    "p_lines": lines_rpc,
+                },
+            ).execute()
+            if rpc_res.data:
+                data = rpc_res.data
+                if data.get("status") == "conflict":
+                    conflicts = data.get("conflicts") or []
+                    msg = conflicts[0].get("reason") if conflicts else "The pantry changed. Review it and try again."
+                    raise HTTPException(status_code=409, detail=msg)
+                rpc_event_id = data.get("event_id") or effective_key
+                if data.get("status") == "applied" and pre_snapshots:
+                    try:
+                        ev_rows = (
+                            supabase.table("inventory_events")
+                            .select("*")
+                            .eq("id", rpc_event_id)
+                            .execute()
+                            .data
+                            or []
+                        )
+                        if ev_rows:
+                            merged_payload = {**(ev_rows[0].get("payload") or {}), "snapshots": pre_snapshots}
+                            supabase.table("inventory_events").update({"payload": merged_payload}).eq("id", rpc_event_id).execute()
+                    except Exception:
+                        pass
+                return {
+                    "status": data.get("status"),
+                    "event_id": rpc_event_id,
+                    "cook_event_id": rpc_event_id,
+                    "items": data.get("items") or [],
+                }
+        except Exception as exc:
+            if isinstance(exc, HTTPException):
+                raise
+            # RPC failed or not present, fall back to Python logic
+            pass
 
     items = _owned_pantry(supabase, user_id)
     events = [
@@ -203,7 +253,16 @@ def cook_confirm(body: CookConfirmRequest, user_id: Optional[str] = Depends(get_
         if visible_to(row, user_id)
     ]
     try:
-        result = confirm_cook(items, events, {"idempotency_key": body.idempotency_key, "lines": [line.model_dump() for line in body.lines]}, user_id)
+        result = confirm_cook(
+            items,
+            events,
+            {
+                "idempotency_key": effective_key,
+                "cook_event_id": body.cook_event_id or effective_key,
+                "lines": [line.model_dump() for line in body.lines],
+            },
+            user_id,
+        )
     except QuantityError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except PermissionError as exc:
@@ -214,13 +273,31 @@ def cook_confirm(body: CookConfirmRequest, user_id: Optional[str] = Depends(get_
     return {
         "status": result["status"],
         "event_id": result["event_id"],
+        "cook_event_id": result["event_id"],
         "items": [row for row in items if any(str(row.get("id")) == str(line.pantry_item_id) for line in body.lines)],
     }
 
 
-@router.post("/pantry/cook/undo")
-def cook_undo(body: CookUndoRequest, user_id: Optional[str] = Depends(get_current_user_id)):
+def _execute_cook_undo(cook_event_id: str, user_id: Optional[str]) -> dict:
+    clean_id = (cook_event_id or "").strip()
+    if not clean_id:
+        raise HTTPException(status_code=422, detail="A cook_event_id is required to undo.")
     supabase = _supabase()
+
+    # Resolve real event UUID if caller passed idempotency_key / cook_event_id
+    resolved_rpc_id = clean_id
+    try:
+        ev_rows = [
+            row
+            for row in (supabase.table("inventory_events").select("*").execute().data or [])
+            if visible_to(row, user_id)
+            and (str(row.get("id")) == clean_id or str(row.get("idempotency_key")) == clean_id)
+            and row.get("event_type") != "cook_undo"
+        ]
+        if ev_rows and ev_rows[0].get("id"):
+            resolved_rpc_id = str(ev_rows[0]["id"])
+    except Exception:
+        pass
 
     # Try RPC first
     try:
@@ -228,7 +305,7 @@ def cook_undo(body: CookUndoRequest, user_id: Optional[str] = Depends(get_curren
             "inventory_undo",
             {
                 "p_user_id": user_id,
-                "p_event_id": body.event_id,
+                "p_event_id": resolved_rpc_id,
             },
         ).execute()
         if rpc_res.data:
@@ -239,7 +316,12 @@ def cook_undo(body: CookUndoRequest, user_id: Optional[str] = Depends(get_curren
                 conflicts = data.get("conflicts") or []
                 msg = conflicts[0].get("reason") if conflicts else "Undo needs another look."
                 raise HTTPException(status_code=409, detail=msg)
-            return {"status": data.get("status"), "event_id": data.get("event_id")}
+            return {
+                "status": data.get("status"),
+                "event_id": data.get("event_id"),
+                "cook_event_id": resolved_rpc_id,
+                "items": _owned_pantry(supabase, user_id),
+            }
     except Exception as exc:
         if isinstance(exc, HTTPException):
             raise
@@ -252,13 +334,28 @@ def cook_undo(body: CookUndoRequest, user_id: Optional[str] = Depends(get_curren
         if visible_to(row, user_id)
     ]
     try:
-        result = undo_cook(items, events, body.event_id, user_id)
+        result = undo_cook(items, events, clean_id, user_id)
     except PermissionError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if result["status"] == "conflict":
         raise HTTPException(status_code=409, detail=result["conflicts"][0]["reason"] if result["conflicts"] else "Undo needs another look.")
     _persist(supabase, items, events, result)
-    return {"status": result["status"], "event_id": result["event_id"]}
+    return {
+        "status": result["status"],
+        "event_id": result["event_id"],
+        "cook_event_id": resolved_rpc_id,
+        "items": items,
+    }
+
+
+@router.post("/pantry/cook/undo")
+def cook_undo(body: CookUndoRequest, user_id: Optional[str] = Depends(get_current_user_id)):
+    return _execute_cook_undo(body.event_id, user_id)
+
+
+@router.post("/inventory/cook-events/{cook_event_id}/undo")
+def cook_event_undo(cook_event_id: str, user_id: Optional[str] = Depends(get_current_user_id)):
+    return _execute_cook_undo(cook_event_id, user_id)
 
 
 @router.post("/shopping-list/from-deficits")
@@ -269,22 +366,37 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
         for row in (supabase.table("shopping_list").select("*").execute().data or [])
         if visible_to(row, user_id)
     ]
+    source_recipe_id = (body.recipe_id or "").strip() or None
     saved = []
     for line in body.lines:
-        clean_name = " ".join((line.name or "").split())
-        if not clean_name:
+        raw_name = " ".join((line.name or "").split())
+        if not raw_name:
             continue
-        key = requirement_key(body.recipe_id, body.servings, clean_name, line.required_unit, body.occasion_id, user_id)
-        purchase_qty = line.purchase_quantity if line.purchase_quantity not in (None, "") else line.required_quantity
-        purchase_unit = line.purchase_unit or line.required_unit
+        raw_purchase_qty = line.purchase_quantity if line.purchase_quantity not in (None, "") else line.required_quantity
+        raw_purchase_unit = line.purchase_unit or line.required_unit
+        try:
+            parsed = parse_item_input(raw_name, quantity=raw_purchase_qty, unit=raw_purchase_unit)
+        except QuantityError:
+            parsed = {
+                "name": raw_name,
+                "tracking_mode": "approximate",
+                "quantity": None,
+                "unit": canonical_unit(raw_purchase_unit),
+                "quantity_label": str(raw_purchase_qty or "enough"),
+            }
+        clean_name = parsed["name"]
+        req_unit = canonical_unit(line.required_unit) or parsed["unit"]
+        purchase_unit = canonical_unit(raw_purchase_unit) or parsed["unit"]
+        key = requirement_key(source_recipe_id or "manual", body.servings, clean_name, req_unit, body.occasion_id, user_id)
 
         is_exact = False
         dec_purchase = None
         dec_required = None
-        if purchase_qty not in (None, ""):
+        eff_purchase_qty = raw_purchase_qty if raw_purchase_qty not in (None, "") else parsed["quantity"]
+        if eff_purchase_qty not in (None, "") and purchase_unit:
             try:
-                dec_purchase = D(purchase_qty)
-                dec_required = D(line.required_quantity if line.required_quantity not in (None, "") else purchase_qty)
+                dec_purchase = D(eff_purchase_qty)
+                dec_required = D(line.required_quantity if line.required_quantity not in (None, "") else eff_purchase_qty)
                 is_exact = True
             except QuantityError:
                 is_exact = False
@@ -293,13 +405,15 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
         if match and not body.combine and not body.occasion_id:
             if is_exact and dec_purchase is not None and dec_required is not None:
                 match["required_quantity"] = format_decimal(dec_required)
-                match["required_unit"] = line.required_unit
+                match["required_unit"] = req_unit
                 match["purchase_quantity"] = format_decimal(dec_purchase)
                 match["purchase_unit"] = purchase_unit
+                match["quantity"] = format_decimal(dec_purchase)
+                match["unit"] = purchase_unit
                 match["quantity_label"] = f"{match['purchase_quantity']} {purchase_unit}".strip()
                 match["tracking_mode"] = "exact"
             else:
-                match["quantity_label"] = str(purchase_qty or line.required_quantity or "enough")
+                match["quantity_label"] = str(raw_purchase_qty or line.required_quantity or parsed["quantity_label"] or "enough")
                 match["tracking_mode"] = "approximate"
             match["recipe_servings"] = body.servings
             updated = supabase.table("shopping_list").update(
@@ -308,6 +422,8 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
                     "required_unit": match.get("required_unit"),
                     "purchase_quantity": match.get("purchase_quantity"),
                     "purchase_unit": match.get("purchase_unit"),
+                    "quantity": match.get("quantity"),
+                    "unit": match.get("unit"),
                     "quantity_label": match["quantity_label"],
                     "tracking_mode": match["tracking_mode"],
                     "recipe_servings": body.servings,
@@ -317,11 +433,13 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
             continue
         if match and body.combine and is_exact and dec_required is not None:
             try:
-                total, unit = add_amounts(match.get("required_quantity"), match.get("required_unit"), str(dec_required), line.required_unit)
+                total, unit = add_amounts(match.get("required_quantity"), match.get("required_unit"), str(dec_required), req_unit)
                 match["required_quantity"] = total
                 match["required_unit"] = unit
                 match["purchase_quantity"] = total
                 match["purchase_unit"] = unit
+                match["quantity"] = total
+                match["unit"] = unit
                 match["quantity_label"] = f"{total} {unit}".strip()
                 updated = supabase.table("shopping_list").update(
                     {
@@ -329,6 +447,8 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
                         "required_unit": unit,
                         "purchase_quantity": total,
                         "purchase_unit": unit,
+                        "quantity": total,
+                        "unit": unit,
                         "quantity_label": match["quantity_label"],
                     }
                 ).eq("id", match["id"]).execute()
@@ -337,32 +457,39 @@ def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(
             except QuantityError:
                 pass
 
+        item_storage = detect_storage(clean_name)
         if is_exact and dec_purchase is not None and dec_required is not None:
             row = {
                 "name": clean_name,
                 "quantity_label": f"{format_decimal(dec_purchase)} {purchase_unit}".strip() if purchase_unit else format_decimal(dec_purchase),
+                "quantity": format_decimal(dec_purchase),
+                "unit": purchase_unit,
                 "required_quantity": format_decimal(dec_required),
-                "required_unit": line.required_unit,
+                "required_unit": req_unit,
                 "purchase_quantity": format_decimal(dec_purchase),
                 "purchase_unit": purchase_unit,
                 "tracking_mode": "exact",
+                "storage": item_storage,
                 "requirement_key": key,
                 "recipe_servings": body.servings,
-                "source_recipe_id": body.recipe_id,
+                "source_recipe_id": source_recipe_id,
                 "checked": False,
             }
         else:
             row = {
                 "name": clean_name,
-                "quantity_label": str(purchase_qty or line.required_quantity or "enough"),
+                "quantity_label": str(raw_purchase_qty or line.required_quantity or parsed["quantity_label"] or "enough"),
+                "quantity": None,
+                "unit": None,
                 "required_quantity": None,
-                "required_unit": line.required_unit,
+                "required_unit": req_unit,
                 "purchase_quantity": None,
                 "purchase_unit": purchase_unit,
                 "tracking_mode": "approximate",
+                "storage": item_storage,
                 "requirement_key": key,
                 "recipe_servings": body.servings,
-                "source_recipe_id": body.recipe_id,
+                "source_recipe_id": source_recipe_id,
                 "checked": False,
             }
         if user_id:

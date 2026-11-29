@@ -1,9 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { addStock, setRemainingStock } from "@/lib/api";
 import type { PantryItem } from "@/lib/pantry";
 import { UNITS } from "@/lib/quantity";
+import { useToast } from "./ToastProvider";
 
 type Mode = "add" | "set";
 
@@ -21,16 +22,20 @@ export function StockSheet({ item, mode, onClose, onSuccess }: Props) {
       : ""
   );
   const [unit, setUnit] = useState<string>(item.unit || "g");
-  const [saving, setSaving] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const submitLockRef = useRef(false);
+  const { toast } = useToast();
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (submitLockRef.current || isSubmitting) return;
     if (!quantity.trim()) {
       setError("Please enter an amount.");
       return;
     }
-    setSaving(true);
+    submitLockRef.current = true;
+    setIsSubmitting(true);
     setError("");
     try {
       let res: PantryItem;
@@ -39,12 +44,16 @@ export function StockSheet({ item, mode, onClose, onSuccess }: Props) {
       } else {
         res = await setRemainingStock(item.id, quantity.trim(), unit);
       }
+      toast(`Updated ${res.name} (${res.quantity_label || `${res.quantity} ${res.unit}`}).`, "success");
       onSuccess(res);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update stock.");
+      const msg = err instanceof Error ? err.message : "Failed to update stock.";
+      setError(msg);
+      toast(msg, "error");
     } finally {
-      setSaving(false);
+      submitLockRef.current = false;
+      setIsSubmitting(false);
     }
   }
 
@@ -109,17 +118,18 @@ export function StockSheet({ item, mode, onClose, onSuccess }: Props) {
           <div className="flex gap-2 pt-2">
             <button
               type="button"
+              disabled={isSubmitting}
               onClick={onClose}
-              className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
+              className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10 disabled:opacity-50"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={isSubmitting}
               className="h-12 flex-1 rounded-2xl bg-herb font-semibold text-white disabled:opacity-60"
             >
-              {saving ? "Saving…" : mode === "add" ? "Add stock" : "Set remaining"}
+              {isSubmitting ? "Saving…" : mode === "add" ? "Add stock" : "Set remaining"}
             </button>
           </div>
         </form>

@@ -1,4 +1,11 @@
-import type { AdaptationDiff, ChatMessage, SavedAdaptation, TonightBuckets } from "./adapt";
+import type {
+  AdaptationDiff,
+  ChatMessage,
+  ChatMode,
+  SavedAdaptation,
+  TonightBuckets,
+  UnifiedChatResponse,
+} from "./adapt";
 import { CATEGORIES } from "./categories";
 import type { UserProfile } from "./profile";
 import type {
@@ -27,21 +34,43 @@ function getDevUserId(): string | null {
   }
 }
 
-async function errorMessage(response: Response) {
+async function parseErrorResponse(response: Response, path: string): Promise<string> {
+  const headerRequestId = response.headers.get("X-Request-Id");
+  let detailMessage = "";
+  let bodyRequestId: string | null = null;
+
   try {
     const body = await response.json();
-    if (typeof body.detail === "string") return body.detail;
-    if (Array.isArray(body.detail)) {
-      return body.detail
+    if (typeof body?.request_id === "string" && body.request_id.trim()) {
+      bodyRequestId = body.request_id.trim();
+    }
+    if (typeof body?.detail === "string") {
+      detailMessage = body.detail;
+    } else if (Array.isArray(body?.detail)) {
+      detailMessage = body.detail
         .map((item: { msg?: string }) => item.msg)
         .filter(Boolean)
         .join(" ");
+    } else if (typeof body?.message === "string") {
+      detailMessage = body.message;
     }
-    if (typeof body.message === "string") return body.message;
   } catch {
     // Response body was not JSON.
   }
-  return `Request failed (${response.status}).`;
+
+  const requestId = bodyRequestId || headerRequestId || null;
+  const baseMessage = detailMessage || `Request failed (${response.status}).`;
+
+  if (requestId) {
+    console.error(`[apiFetch] status=${response.status} path=${path} request_id=${requestId}`);
+  } else {
+    console.error(`[apiFetch] status=${response.status} path=${path}`);
+  }
+
+  if (response.status >= 500 && requestId) {
+    return `${baseMessage} (Ref: ${requestId.slice(0, 8)})`;
+  }
+  return baseMessage;
 }
 
 export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
@@ -85,7 +114,7 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
   if (response.status === 401 && typeof window !== "undefined" && isSupabaseConfigured) {
     await supabase.auth.signOut().catch(() => undefined);
   }
-  if (!response.ok) throw new Error(await errorMessage(response));
+  if (!response.ok) throw new Error(await parseErrorResponse(response, path));
   return response.json() as Promise<T>;
 }
 
@@ -268,6 +297,26 @@ export function adaptRecipe(
   });
 }
 
+export function sendChatMessage(params: {
+  message: string;
+  mode?: ChatMode;
+  recipeId?: string | null;
+  chatHistory?: ChatMessage[];
+  currentAdaptation?: AdaptationDiff | null;
+}) {
+  return request<UnifiedChatResponse>("/api/chat", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      message: params.message,
+      mode: params.mode ?? null,
+      recipe_id: params.recipeId || null,
+      chat_history: params.chatHistory ?? [],
+      current_adaptation: params.currentAdaptation ?? null,
+    }),
+  });
+}
+
 export function matchPantryIngredients(names: string[]) {
   return request<PantryItem[]>("/api/pantry/match", {
     method: "POST",
@@ -361,27 +410,42 @@ export function quantityCheck(ingredients: { name: string; quantity?: string | n
   });
 }
 
-export function cookConfirm(idempotencyKey: string, lines: {
-  pantry_item_id: string;
-  skip?: boolean;
-  usage_quantity?: string | number | null;
-  usage_unit?: string | null;
-  expected_quantity?: string | number | null;
-  approximate_status?: "unchanged" | "enough" | "low" | "out" | null;
-}[]) {
-  return request<{ status: string; event_id: string; items: PantryItem[] }>("/api/pantry/cook/confirm", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ idempotency_key: idempotencyKey, lines }),
-  });
+export function cookConfirm(
+  cookEventId: string,
+  lines: {
+    pantry_item_id: string;
+    skip?: boolean;
+    usage_quantity?: string | number | null;
+    usage_unit?: string | null;
+    expected_quantity?: string | number | null;
+    approximate_status?: "unchanged" | "enough" | "low" | "out" | null;
+  }[],
+) {
+  return request<{ status: string; event_id: string; cook_event_id?: string; items: PantryItem[] }>(
+    "/api/pantry/cook/confirm",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        cook_event_id: cookEventId,
+        idempotency_key: cookEventId,
+        lines,
+      }),
+    },
+  );
+}
+
+export function undoCookEvent(cookEventId: string) {
+  return request<{ status: string; event_id: string; cook_event_id?: string; items?: PantryItem[] }>(
+    `/api/inventory/cook-events/${encodeURIComponent(cookEventId)}/undo`,
+    {
+      method: "POST",
+    },
+  );
 }
 
 export function cookUndo(eventId: string) {
-  return request<{ status: string; event_id: string }>("/api/pantry/cook/undo", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ event_id: eventId }),
-  });
+  return undoCookEvent(eventId);
 }
 
 export function addDeficitsToShopping(recipeId: string, servings: number, lines: {

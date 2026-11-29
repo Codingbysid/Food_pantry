@@ -225,6 +225,23 @@ class QuantityArithmeticTests(unittest.TestCase):
         res_out = assess_stock(("250", "g"), [{"stock_status": "out"}])
         self.assertEqual(res_out["state"], "missing")
 
+        # 7. Incompatible unit families (g vs ml) never silently convert; flagged as unit_mismatch
+        res_mismatch = assess_stock(
+            ("250", "ml"),
+            [{"id": "p-yogurt", "tracking_mode": "exact", "quantity": "500", "unit": "g", "stock_status": "enough"}],
+        )
+        self.assertEqual(res_mismatch["state"], "unit_mismatch")
+        self.assertTrue(res_mismatch["unit_mismatch"])
+        self.assertEqual(res_mismatch["available"], {"quantity": "500", "unit": "g"})
+        with self.assertRaises(QuantityError):
+            subtract_amounts("500", "g", "250", "ml")
+
+        # 8. Unknown / missing pantry quantity is never treated as sufficient; flagged as unknown_quantity
+        res_unknown = assess_stock(("200", "g"), [{"id": "p-spinach", "stock_status": "unknown", "quantity": None}])
+        self.assertEqual(res_unknown["state"], "unknown_quantity")
+        self.assertTrue(res_unknown["unknown_quantity"])
+        self.assertNotEqual(res_unknown["state"], "enough")
+
     def test_stock_fields_from_input(self):
         # Setting exact quantity and unit
         fields = stock_fields_from_input({"quantity": "750", "unit": "g"})

@@ -122,6 +122,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "role": ingredient.get("role") or "core",
                 "required": None,
                 "unparsed": False,
+                "has_unconvertible_unit": False,
                 "scaled": False,
             }
             order.append(key)
@@ -129,6 +130,10 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
         slot = totals[key]
         if required is None:
             slot["unparsed"] = True
+            raw_unit = (ingredient.get("unit") or "").strip()
+            raw_qty = "" if ingredient.get("quantity") is None else str(ingredient.get("quantity")).strip()
+            if raw_unit or any(ch.isalpha() for ch in raw_qty):
+                slot["has_unconvertible_unit"] = True
             continue
         if slot["required"] is None:
             slot["required"] = required
@@ -137,6 +142,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 slot["required"] = add_amounts(slot["required"][0], slot["required"][1], required[0], required[1])
             except QuantityError:
                 slot["unparsed"] = True
+                slot["has_unconvertible_unit"] = True
         if chosen_servings is not None and recipe_servings is not None and str(chosen_servings) != str(recipe_servings):
             slot["scaled"] = True
 
@@ -166,11 +172,60 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 avail_q = str(batch["quantity"])
                 avail_u = batch.get("unit")
 
+        unit_mismatch = bool(assessment.get("unit_mismatch"))
+        unknown_quantity = bool(assessment.get("unknown_quantity"))
+        line_state = assessment["state"]
+
+        if batch and batch_mode == "exact" and slot["unparsed"] and slot["has_unconvertible_unit"]:
+            unit_mismatch = True
+            line_state = "unit_mismatch"
+        elif batch and batch_mode != "exact":
+            unknown_quantity = True
+
+        warnings: list[str] = []
+        if unit_mismatch:
+            warnings.append("unit_mismatch")
+        if unknown_quantity:
+            warnings.append("unknown_quantity")
+
+        projected_q: Optional[str] = None
+        projected_u: Optional[str] = None
+        if not batch:
+            current_stock = "Not in pantry"
+            projected_stock = "Not in pantry"
+        elif batch_mode == "exact" and avail_q is not None and avail_u:
+            current_stock = f"{avail_q} {avail_u}"
+            if not unit_mismatch and required is not None:
+                try:
+                    projected_q, projected_u = subtract_amounts(avail_q, avail_u, required[0], required[1])
+                    projected_stock = (
+                        f"0 {projected_u} · Out" if D(projected_q) == 0 else f"{projected_q} {projected_u}"
+                    )
+                except QuantityError:
+                    projected_q = "0"
+                    projected_u = avail_u
+                    short_info = assessment.get("shortfall")
+                    projected_stock = (
+                        f"0 {avail_u} · Short by {short_info['quantity']} {short_info['unit']}"
+                        if short_info
+                        else "Manual confirmation needed"
+                    )
+            else:
+                projected_stock = "Manual confirmation needed"
+        else:
+            raw_status = (batch.get("stock_status") or "").strip().lower()
+            current_stock = (
+                raw_status.capitalize()
+                if raw_status in {"enough", "low"}
+                else ((batch.get("quantity_label") or "").strip() or "Unknown")
+            )
+            projected_stock = "Choose status after cooking"
+
         lines.append(
             {
                 "ingredient": slot["name"],
                 "role": slot["role"],
-                "state": assessment["state"],
+                "state": line_state,
                 "detail": assessment["detail"],
                 "required_quantity": None if not required else required[0],
                 "required_unit": None if not required else required[1],
@@ -182,6 +237,13 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "tracking_mode": batch_mode,
                 "stock_status": None if not batch else batch.get("stock_status"),
                 "scaled": slot["scaled"] and not slot["unparsed"],
+                "unit_mismatch": unit_mismatch,
+                "unknown_quantity": unknown_quantity,
+                "warnings": warnings,
+                "current_stock": current_stock,
+                "projected_quantity": projected_q,
+                "projected_unit": projected_u,
+                "projected_stock": projected_stock,
             }
         )
     ready = not any(
@@ -233,21 +295,45 @@ def requirement_key(recipe_id: str, servings, name: str, unit: Optional[str], oc
     return ":".join(parts)
 
 
-def _find_event(events: list[dict], key: str) -> Optional[dict]:
+def _find_event(events: list[dict], key: str, event_id: Optional[str] = None) -> Optional[dict]:
     for event in events:
-        if event.get("idempotency_key") == key and event.get("status") == "applied":
+        if event.get("status") != "applied":
+            continue
+        if event.get("idempotency_key") == key:
+            return event
+        if event_id and str(event.get("id")) == str(event_id):
             return event
     return None
 
 
+def _snapshot_row(row: dict) -> dict:
+    return {
+        "pantry_item_id": row.get("id"),
+        "tracking_mode": row.get("tracking_mode") or (
+            "exact" if row.get("quantity") not in (None, "") and row.get("unit") else "approximate"
+        ),
+        "quantity": str(row.get("quantity")) if row.get("quantity") not in (None, "") else None,
+        "unit": row.get("unit"),
+        "stock_status": row.get("stock_status"),
+        "quantity_label": row.get("quantity_label"),
+    }
+
+
 def confirm_cook(items: list[dict], events: list[dict], command: dict, user_id: Optional[str] = None) -> dict:
-    """Apply every line or none. Same idempotency key never deducts twice."""
-    key = (command.get("idempotency_key") or "").strip()
+    """Apply every line or none. Same idempotency key / cook_event_id never deducts twice."""
+    cook_event_id = (command.get("cook_event_id") or command.get("event_id") or "").strip()
+    key = (command.get("idempotency_key") or cook_event_id or "").strip()
     if not key:
-        raise QuantityError("A confirmation needs an idempotency key.")
-    prior = _find_event(events, key)
+        raise QuantityError("A confirmation needs a cook_event_id or idempotency_key.")
+    prior = _find_event(events, key, cook_event_id or None)
     if prior:
-        return {"status": "already_applied", "event_id": prior.get("id"), "items": items, "conflicts": []}
+        return {
+            "status": "already_applied",
+            "event_id": prior.get("id"),
+            "cook_event_id": prior.get("id"),
+            "items": items,
+            "conflicts": [],
+        }
 
     by_id = {str(row.get("id")): row for row in items}
     conflicts = []
@@ -260,12 +346,15 @@ def confirm_cook(items: list[dict], events: list[dict], command: dict, user_id: 
         if row is None or not visible_to(row, user_id):
             conflicts.append({"pantry_item_id": item_id, "reason": "That pantry item is not available."})
             continue
+        is_exact_row = row.get("tracking_mode") == "exact" or (
+            row.get("tracking_mode") in (None, "") and row.get("quantity") not in (None, "") and row.get("unit")
+        )
         expected = line.get("expected_quantity")
-        if row.get("tracking_mode") == "exact" and expected not in (None, ""):
+        if is_exact_row and expected not in (None, ""):
             if format_decimal(D(row.get("quantity"))) != format_decimal(D(expected)):
                 conflicts.append({"pantry_item_id": item_id, "reason": "The amount on hand changed. Review it before updating the pantry."})
                 continue
-        if row.get("tracking_mode") != "exact":
+        if not is_exact_row:
             status = line.get("approximate_status")
             if status in (None, "", "unchanged"):
                 planned.append({"id": item_id, "kind": "unchanged"})
@@ -278,6 +367,10 @@ def confirm_cook(items: list[dict], events: list[dict], command: dict, user_id: 
         usage = line.get("usage_quantity")
         usage_unit = line.get("usage_unit") or row.get("unit")
         if usage in (None, ""):
+            approx_override = line.get("approximate_status")
+            if approx_override in {"low", "out"}:
+                planned.append({"id": item_id, "kind": "exact_status", "status": approx_override})
+                continue
             planned.append({"id": item_id, "kind": "unchanged"})
             continue
         try:
@@ -299,24 +392,50 @@ def confirm_cook(items: list[dict], events: list[dict], command: dict, user_id: 
         )
 
     if conflicts:
-        return {"status": "conflict", "event_id": None, "items": items, "conflicts": conflicts}
+        return {"status": "conflict", "event_id": None, "cook_event_id": None, "items": items, "conflicts": conflicts}
 
     deltas = []
+    snapshots = []
     for change in planned:
         row = by_id[change["id"]]
         if change["kind"] == "unchanged":
             continue
+        snapshots.append(_snapshot_row(row))
         if change["kind"] == "status":
             set_approximate(row, change["status"], user_id)
             deltas.append({"pantry_item_id": change["id"], "kind": "status", "previous_status": change["previous"], "status": change["status"]})
+            continue
+        if change["kind"] == "exact_status":
+            prev_status = row.get("stock_status") or "enough"
+            prev_qty = str(row.get("quantity"))
+            prev_unit = row.get("unit")
+            if change["status"] == "out":
+                mark_out(row, user_id)
+                deltas.append(
+                    {
+                        "pantry_item_id": change["id"],
+                        "kind": "deduct",
+                        "quantity": prev_qty,
+                        "unit": prev_unit,
+                    }
+                )
+            else:
+                row["stock_status"] = "low"
+                _sync_label(row)
+                deltas.append(
+                    {
+                        "pantry_item_id": change["id"],
+                        "kind": "exact_status",
+                        "previous_status": prev_status,
+                        "status": "low",
+                    }
+                )
             continue
         row["quantity"] = change["remaining_quantity"]
         row["unit"] = change["remaining_unit"]
         row["tracking_mode"] = "exact"
         row["stock_status"] = "out" if D(change["remaining_quantity"]) == 0 else row.get("stock_status") or "enough"
         if row["stock_status"] == "out" and D(change["remaining_quantity"]) > 0:
-            row["stock_status"] = "enough"
-        if D(change["remaining_quantity"]) > 0 and row.get("stock_status") == "out":
             row["stock_status"] = "enough"
         _sync_label(row)
         deltas.append(
@@ -325,29 +444,47 @@ def confirm_cook(items: list[dict], events: list[dict], command: dict, user_id: 
                 "kind": "deduct",
                 "quantity": change["usage_quantity"],
                 "unit": change["usage_unit"],
+                "post_quantity": change["remaining_quantity"],
+                "post_unit": change["remaining_unit"],
             }
         )
 
+    resolved_event_id = cook_event_id or str(uuid4())
     event = {
-        "id": command.get("event_id") or str(uuid4()),
+        "id": resolved_event_id,
         "idempotency_key": key,
         "event_type": "cook_deduct",
         "status": "applied",
         "user_id": user_id,
         "compensates_event_id": None,
-        "payload": {"deltas": deltas},
+        "payload": {"deltas": deltas, "snapshots": snapshots},
     }
     events.append(event)
-    return {"status": "applied", "event_id": event["id"], "items": items, "conflicts": []}
+    return {
+        "status": "applied",
+        "event_id": event["id"],
+        "cook_event_id": event["id"],
+        "items": items,
+        "conflicts": [],
+    }
 
 
 def undo_cook(items: list[dict], events: list[dict], event_id: str, user_id: Optional[str] = None) -> dict:
-    """Add back what that cook used. Later purchases stay in the balance."""
-    undo_key = f"undo:{event_id}"
+    """Restore prior pantry quantities from the cook event snapshot / deltas."""
+    source = next(
+        (
+            event
+            for event in events
+            if (str(event.get("id")) == str(event_id) or str(event.get("idempotency_key")) == str(event_id))
+            and event.get("status") == "applied"
+            and event.get("event_type") != "cook_undo"
+        ),
+        None,
+    )
+    undo_key = f"undo:{source.get('id') if source else event_id}"
     prior = _find_event(events, undo_key)
     if prior:
         return {"status": "already_applied", "event_id": prior.get("id"), "items": items, "conflicts": []}
-    source = next((event for event in events if str(event.get("id")) == str(event_id) and event.get("status") == "applied"), None)
     if source is None or not visible_to(source, user_id):
         raise PermissionError("That pantry update cannot be undone.")
     if any(event.get("compensates_event_id") == source.get("id") and event.get("status") == "applied" for event in events):
@@ -355,7 +492,10 @@ def undo_cook(items: list[dict], events: list[dict], event_id: str, user_id: Opt
 
     by_id = {str(row.get("id")): row for row in items}
     conflicts = []
-    deltas = (source.get("payload") or {}).get("deltas") or []
+    payload = source.get("payload") or {}
+    deltas = payload.get("deltas") or []
+    snapshots_by_id = {str(snap.get("pantry_item_id")): snap for snap in (payload.get("snapshots") or [])}
+
     for delta in deltas:
         row = by_id.get(str(delta.get("pantry_item_id")))
         if row is None or not visible_to(row, user_id):
@@ -365,22 +505,66 @@ def undo_cook(items: list[dict], events: list[dict], event_id: str, user_id: Opt
             current = (row.get("stock_status") or row.get("quantity_label") or "").lower()
             if current != (delta.get("status") or "").lower():
                 conflicts.append({"pantry_item_id": row["id"], "reason": "The status changed after cooking. Undo was not applied."})
-        elif row.get("tracking_mode") != "exact":
+        elif delta.get("kind") == "deduct" and row.get("tracking_mode") != "exact":
             conflicts.append({"pantry_item_id": row["id"], "reason": "This item is no longer an exact amount. Undo was not applied."})
     if conflicts:
         return {"status": "conflict", "event_id": None, "items": items, "conflicts": conflicts}
 
     for delta in deltas:
-        row = by_id[str(delta["pantry_item_id"])]
+        item_id = str(delta["pantry_item_id"])
+        row = by_id[item_id]
+        snap = snapshots_by_id.get(item_id)
         if delta.get("kind") == "status":
-            set_approximate(row, delta.get("previous_status") or "enough", user_id)
+            if snap:
+                row["tracking_mode"] = snap.get("tracking_mode") or "approximate"
+                row["quantity"] = snap.get("quantity")
+                row["unit"] = snap.get("unit")
+                row["stock_status"] = snap.get("stock_status") or "unknown"
+                row["quantity_label"] = snap.get("quantity_label")
+            else:
+                prev_st = (delta.get("previous_status") or "enough").lower()
+                if prev_st in {"enough", "low", "out"}:
+                    set_approximate(row, prev_st, user_id)
+                else:
+                    row["tracking_mode"] = "approximate"
+                    row["quantity"] = None
+                    row["unit"] = None
+                    row["stock_status"] = "unknown"
+                    row["quantity_label"] = delta.get("previous_status")
             continue
-        amount, unit = add_amounts(row["quantity"], row["unit"], delta["quantity"], delta["unit"])
-        row["quantity"] = amount
-        row["unit"] = unit
-        if D(amount) > 0 and row.get("stock_status") == "out":
-            row["stock_status"] = "enough"
-        _sync_label(row)
+        if delta.get("kind") == "exact_status":
+            if snap:
+                row["tracking_mode"] = snap.get("tracking_mode") or "exact"
+                row["quantity"] = snap.get("quantity")
+                row["unit"] = snap.get("unit")
+                row["stock_status"] = snap.get("stock_status") or "enough"
+                row["quantity_label"] = snap.get("quantity_label") or f"{row['quantity']} {row['unit']}"
+            else:
+                row["stock_status"] = delta.get("previous_status") or "enough"
+                _sync_label(row)
+            continue
+
+        # Exact deduction undo: if untouched since cook and snapshot exists, restore exact snapshot;
+        # otherwise add back the deducted delta so later restocks remain intact.
+        unchanged_since_cook = (
+            snap is not None
+            and delta.get("post_quantity") is not None
+            and str(row.get("quantity")) == str(delta.get("post_quantity"))
+            and row.get("unit") == delta.get("post_unit")
+        )
+        if unchanged_since_cook and snap and snap.get("quantity") is not None and snap.get("unit"):
+            row["tracking_mode"] = "exact"
+            row["quantity"] = format_decimal(D(snap["quantity"]))
+            row["unit"] = snap["unit"]
+            row["stock_status"] = snap.get("stock_status") or ("out" if D(row["quantity"]) == 0 else "enough")
+            _sync_label(row)
+        else:
+            amount, unit = add_amounts(row["quantity"], row["unit"], delta["quantity"], delta["unit"])
+            row["quantity"] = amount
+            row["unit"] = unit
+            if D(amount) > 0 and row.get("stock_status") == "out":
+                row["stock_status"] = "enough"
+            _sync_label(row)
 
     event = {
         "id": str(uuid4()),

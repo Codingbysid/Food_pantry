@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { addShoppingItem, deleteShoppingItem, listShopping, transferShoppingToPantry, updateShoppingItem } from "@/lib/api";
 import type { ShoppingItem, StoragePlace } from "@/lib/pantry";
 import { STORAGE_OPTIONS } from "@/lib/pantry";
-import { UNITS } from "@/lib/quantity";
+import { parseLabelFields, UNITS } from "@/lib/quantity";
 import { Shell } from "./Shell";
 import { SkeletonCard } from "./SkeletonCard";
 import { useToast } from "./ToastProvider";
@@ -13,14 +13,19 @@ import { useToast } from "./ToastProvider";
 export function ShoppingScreen() {
   const [items, setItems] = useState<ShoppingItem[] | null>(null);
   const [error, setError] = useState("");
-  const [moving, setMoving] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
   const [notice, setNotice] = useState("");
   const [storage, setStorage] = useState<StoragePlace>("fridge");
+  const [newItemStorage, setNewItemStorage] = useState<"auto" | StoragePlace>("auto");
   const [movedTo, setMovedTo] = useState<StoragePlace | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [transferKey, setTransferKey] = useState("");
   const { toast } = useToast();
   const [newItemName, setNewItemName] = useState("");
   const [adding, setAdding] = useState(false);
+  const addLockRef = useRef(false);
+  const transferLockRef = useRef(false);
+
   const [transferLines, setTransferLines] = useState<
     {
       shopping_item_id: string;
@@ -60,17 +65,24 @@ export function ShoppingScreen() {
 
   async function addItem(e: React.FormEvent) {
     e.preventDefault();
+    if (addLockRef.current) return;
     const name = newItemName.trim();
     if (!name) return;
+    addLockRef.current = true;
     setAdding(true);
     setError("");
     try {
-      const created = await addShoppingItem(name);
+      const explicitStorage = newItemStorage === "auto" ? null : newItemStorage;
+      const created = await addShoppingItem(name, null, null, explicitStorage, null);
       setItems((curr) => [...(curr ?? []), created]);
       setNewItemName("");
+      toast(`Added ${created.name} to shopping list.`, "success");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to add item.");
+      const msg = err instanceof Error ? err.message : "Failed to add item.";
+      setError(msg);
+      toast(msg, "error");
     } finally {
+      addLockRef.current = false;
       setAdding(false);
     }
   }
@@ -80,7 +92,9 @@ export function ShoppingScreen() {
     try {
       await deleteShoppingItem(itemId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete item.");
+      const msg = err instanceof Error ? err.message : "Failed to delete item.";
+      setError(msg);
+      toast(msg, "error");
       await refresh().catch(() => undefined);
     }
   }
@@ -99,46 +113,74 @@ export function ShoppingScreen() {
   function openTransferConfirm() {
     const checked = (items ?? []).filter((item) => item.checked);
     if (!checked.length) return;
+    setTransferKey(crypto.randomUUID());
     setTransferLines(
-      checked.map((item) => ({
-        shopping_item_id: item.id,
-        name: item.name,
-        tracking_mode: item.tracking_mode || (item.purchase_quantity || item.quantity ? "exact" : "approximate"),
-        quantity: item.purchase_quantity ? String(item.purchase_quantity) : (item.quantity ? String(item.quantity) : ""),
-        unit: item.purchase_unit || item.unit || "g",
-        stock_status: "enough",
-        brand_variant: item.brand_variant || "",
-        storage: (item.storage as StoragePlace) || storage,
-        expiry_date: "",
-      }))
+      checked.map((item) => {
+        const parsedLabel = parseLabelFields(item.quantity_label);
+        const rawQty =
+          item.purchase_quantity !== null && item.purchase_quantity !== undefined && item.purchase_quantity !== ""
+            ? String(item.purchase_quantity)
+            : item.quantity !== null && item.quantity !== undefined && item.quantity !== ""
+              ? String(item.quantity)
+              : parsedLabel?.quantity ?? "";
+        const resolvedUnit = item.purchase_unit || item.unit || parsedLabel?.unit || "count";
+        const resolvedMode: "exact" | "approximate" =
+          rawQty !== "" && Boolean(item.purchase_unit || item.unit || parsedLabel?.unit)
+            ? "exact"
+            : item.tracking_mode === "exact" && rawQty !== ""
+              ? "exact"
+              : "approximate";
+        const resolvedStorage: StoragePlace =
+          item.storage === "fridge" || item.storage === "freezer" || item.storage === "pantry"
+            ? item.storage
+            : storage;
+
+        return {
+          shopping_item_id: item.id,
+          name: item.name,
+          tracking_mode: resolvedMode,
+          quantity: rawQty,
+          unit: resolvedUnit,
+          stock_status: "enough",
+          brand_variant: item.brand_variant || "",
+          storage: resolvedStorage,
+          expiry_date: "",
+        };
+      }),
     );
     setConfirmOpen(true);
   }
 
   async function executeTransfer() {
-    setMoving(true);
+    if (transferLockRef.current || isSubmitting) return;
+    transferLockRef.current = true;
+    setIsSubmitting(true);
     setNotice("");
     setMovedTo(null);
     setError("");
     try {
-      const key = crypto.randomUUID();
+      const key = transferKey || crypto.randomUUID();
       const lines = transferLines.map((l) => ({
         shopping_item_id: l.shopping_item_id,
         name: l.name,
         tracking_mode: l.tracking_mode,
-        quantity: l.tracking_mode === "exact" && l.quantity ? l.quantity : null,
+        quantity: l.tracking_mode === "exact" && l.quantity.trim() ? l.quantity.trim() : null,
         unit: l.tracking_mode === "exact" ? l.unit : null,
         stock_status: l.stock_status,
-        brand_variant: l.brand_variant || null,
+        brand_variant: l.brand_variant.trim() || null,
         storage: l.storage,
         expiry_date: l.expiry_date || null,
       }));
       const result = await transferShoppingToPantry(key, lines);
-      const place = storage === "pantry" ? "pantry cupboard" : storage;
-      const message = `Moved ${result.moved_item_ids.length} item(s) to the ${place}.`;
+      const uniquePlaces = Array.from(new Set(lines.map((l) => l.storage)));
+      const targetTab: StoragePlace | null = uniquePlaces.length === 1 ? uniquePlaces[0] : null;
+      const placeLabel =
+        targetTab === "pantry" ? "pantry cupboard" : targetTab ? targetTab : "pantry";
+      const count = result.moved_item_ids.length || lines.length;
+      const message = `Moved ${count} ${count === 1 ? "item" : "items"} to the ${placeLabel}.`;
       setNotice(message);
       toast(message, "success");
-      setMovedTo(storage);
+      setMovedTo(targetTab || "fridge");
       setConfirmOpen(false);
       await refresh();
     } catch (err) {
@@ -146,7 +188,8 @@ export function ShoppingScreen() {
       setError(message);
       toast(message, "error");
     } finally {
-      setMoving(false);
+      transferLockRef.current = false;
+      setIsSubmitting(false);
     }
   }
 
@@ -159,22 +202,37 @@ export function ShoppingScreen() {
         <p className="mt-2 text-muted">Check items off as you buy them, then move them into the pantry.</p>
       </header>
 
-      <form onSubmit={addItem} className="mb-4 flex gap-2">
-        <input
-          value={newItemName}
-          onChange={(e) => setNewItemName(e.target.value)}
-          id="shopping-add"
-          placeholder="Add an item to buy (e.g. olive oil)"
-          aria-label="Add shopping item"
-          className="h-12 min-w-0 flex-1 rounded-2xl bg-card px-4 ring-1 ring-black/10 focus:ring-herb outline-none text-base"
-        />
-        <button
-          type="submit"
-          disabled={adding || !newItemName.trim()}
-          className="h-12 rounded-2xl bg-herb px-5 text-sm font-semibold text-white disabled:opacity-50"
-        >
-          {adding ? "Adding…" : "Add"}
-        </button>
+      <form onSubmit={addItem} className="mb-4 space-y-2">
+        <div className="flex gap-2">
+          <input
+            value={newItemName}
+            onChange={(e) => setNewItemName(e.target.value)}
+            id="shopping-add"
+            placeholder="Add an item to buy (e.g. milk 1 L, olive oil)"
+            aria-label="Add shopping item"
+            className="h-12 min-w-0 flex-1 rounded-2xl bg-card px-4 ring-1 ring-black/10 focus:ring-herb outline-none text-base"
+          />
+          <select
+            aria-label="Storage for new shopping item"
+            value={newItemStorage}
+            onChange={(e) => setNewItemStorage(e.target.value as "auto" | StoragePlace)}
+            className="h-12 rounded-2xl bg-card px-3 text-sm font-semibold capitalize ring-1 ring-black/10 outline-none"
+          >
+            <option value="auto">Auto</option>
+            {STORAGE_OPTIONS.map((place) => (
+              <option key={place} value={place}>
+                {place}
+              </option>
+            ))}
+          </select>
+          <button
+            type="submit"
+            disabled={adding || !newItemName.trim()}
+            className="h-12 rounded-2xl bg-herb px-5 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {adding ? "Adding…" : "Add"}
+          </button>
+        </div>
       </form>
 
       {error ? (
@@ -219,20 +277,20 @@ export function ShoppingScreen() {
                   <span className={item.checked ? "text-muted line-through text-lg" : "text-lg font-medium"}>
                     {item.name}
                   </span>
-                  {(item.purchase_quantity || item.required_quantity || item.quantity_label) ? (
-                    <div className="text-xs text-muted flex gap-2">
-                      {item.required_quantity ? (
-                        <span>Needs: {item.required_quantity} {item.required_unit || ""}</span>
-                      ) : null}
-                      {item.purchase_quantity ? (
-                        <span className="font-semibold text-ink">To buy: {item.purchase_quantity} {item.purchase_unit || ""}</span>
-                      ) : (
-                        item.quantity_label && item.quantity_label.toLowerCase() !== "enough" ? (
-                          <span>{item.quantity_label}</span>
-                        ) : null
-                      )}
-                    </div>
-                  ) : null}
+                  <div className="text-xs text-muted flex flex-wrap gap-2">
+                    {item.storage ? <span className="capitalize">{item.storage}</span> : null}
+                    {item.brand_variant ? <span>· {item.brand_variant}</span> : null}
+                    {item.required_quantity ? (
+                      <span>· Needs: {item.required_quantity} {item.required_unit || ""}</span>
+                    ) : null}
+                    {item.purchase_quantity || item.quantity ? (
+                      <span className="font-semibold text-ink">
+                        · {item.purchase_quantity ?? item.quantity} {item.purchase_unit || item.unit || ""}
+                      </span>
+                    ) : item.quantity_label && item.quantity_label.toLowerCase() !== "enough" ? (
+                      <span>· {item.quantity_label}</span>
+                    ) : null}
+                  </div>
                 </div>
               </label>
               <button
@@ -250,7 +308,7 @@ export function ShoppingScreen() {
       ) : null}
 
       <div className="mt-5 space-y-2">
-        <p className="text-sm font-semibold text-muted">Default storage location</p>
+        <p className="text-sm font-semibold text-muted">Fallback storage when unspecified</p>
         <div className="grid grid-cols-3 gap-2">
           {STORAGE_OPTIONS.map((place) => (
             <button
@@ -269,10 +327,10 @@ export function ShoppingScreen() {
         <button
           type="button"
           onClick={openTransferConfirm}
-          disabled={moving || checkedCount === 0}
+          disabled={isSubmitting || checkedCount === 0}
           className="h-12 w-full rounded-2xl bg-herb text-base font-semibold text-white disabled:opacity-50"
         >
-          {moving ? "Moving…" : `Move checked to pantry${checkedCount ? ` (${checkedCount})` : ""}`}
+          {isSubmitting ? "Moving…" : `Move checked to pantry${checkedCount ? ` (${checkedCount})` : ""}`}
         </button>
       </div>
 
@@ -294,8 +352,9 @@ export function ShoppingScreen() {
               </div>
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => setConfirmOpen(false)}
-                className="text-sm font-semibold text-muted hover:text-ink"
+                className="text-sm font-semibold text-muted hover:text-ink disabled:opacity-50"
               >
                 Cancel
               </button>
@@ -304,9 +363,10 @@ export function ShoppingScreen() {
             <ul className="mt-4 space-y-3">
               {transferLines.map((line, idx) => (
                 <li key={line.shopping_item_id} className="rounded-2xl bg-card p-3 ring-1 ring-black/5 space-y-2">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-base">{line.name}</span>
                     <select
+                      aria-label={`Storage for ${line.name}`}
                       value={line.storage}
                       onChange={(e) => {
                         const val = e.target.value as StoragePlace;
@@ -322,40 +382,58 @@ export function ShoppingScreen() {
                     </select>
                   </div>
 
-                  <div className="flex gap-2">
-                    <div className="flex-1">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTransferLines((prev) =>
+                          prev.map((l, i) =>
+                            i === idx ? { ...l, tracking_mode: "approximate", quantity: "" } : l
+                          )
+                        )
+                      }
+                      className={`h-9 rounded-xl px-3 text-xs font-semibold ${
+                        line.tracking_mode === "approximate" ? "bg-herb text-white" : "bg-[#f6f1e8] text-muted"
+                      }`}
+                    >
+                      Enough
+                    </button>
+                    <div className="flex flex-1 gap-2">
                       <input
                         type="text"
                         inputMode="decimal"
-                        placeholder="Amount"
+                        placeholder="Exact amount"
                         value={line.quantity}
                         onChange={(e) => {
                           const val = e.target.value;
                           setTransferLines((prev) =>
                             prev.map((l, i) =>
                               i === idx
-                                ? { ...l, quantity: val, tracking_mode: val ? "exact" : "approximate" }
+                                ? { ...l, quantity: val, tracking_mode: val.trim() ? "exact" : "approximate" }
                                 : l
                             )
                           );
                         }}
-                        className="h-10 w-full rounded-xl bg-[#f6f1e8] px-3 text-sm font-medium outline-none"
+                        className="h-9 min-w-0 flex-1 rounded-xl bg-[#f6f1e8] px-3 text-sm font-medium outline-none"
                       />
+                      {line.tracking_mode === "exact" ? (
+                        <select
+                          aria-label={`Unit for ${line.name}`}
+                          value={line.unit}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setTransferLines((prev) =>
+                              prev.map((l, i) => (i === idx ? { ...l, unit: val } : l))
+                            );
+                          }}
+                          className="h-9 rounded-xl bg-[#f6f1e8] px-2 text-sm font-semibold"
+                        >
+                          {UNITS.map((u) => (
+                            <option key={u} value={u}>{u}</option>
+                          ))}
+                        </select>
+                      ) : null}
                     </div>
-                    <select
-                      value={line.unit}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setTransferLines((prev) =>
-                          prev.map((l, i) => (i === idx ? { ...l, unit: val } : l))
-                        );
-                      }}
-                      className="h-10 rounded-xl bg-[#f6f1e8] px-2 text-sm font-semibold"
-                    >
-                      {UNITS.map((u) => (
-                        <option key={u} value={u}>{u}</option>
-                      ))}
-                    </select>
                   </div>
 
                   <div className="flex gap-2">
@@ -390,18 +468,19 @@ export function ShoppingScreen() {
             <div className="mt-4 flex gap-2">
               <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={() => setConfirmOpen(false)}
-                className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10"
+                className="h-12 flex-1 rounded-2xl bg-card font-semibold ring-1 ring-black/10 disabled:opacity-50"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={executeTransfer}
-                disabled={moving}
+                disabled={isSubmitting}
                 className="h-12 flex-[2] rounded-2xl bg-herb font-semibold text-white disabled:opacity-50"
               >
-                {moving ? "Adding to pantry…" : "Confirm & add to pantry"}
+                {isSubmitting ? "Adding to pantry…" : "Confirm & add to pantry"}
               </button>
             </div>
           </div>

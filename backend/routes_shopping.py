@@ -7,7 +7,14 @@ from auth import get_current_user_id
 from schemas_pantry import ShoppingItemUpdate, ShoppingTransferRequest
 from services.identity import identity, matching_items
 from services.inventory import restock, visible_to
-from services.quantity import QuantityError, stock_fields_from_input
+from services.pantry_parser import detect_storage
+from services.quantity import (
+    QuantityError,
+    canonical_unit,
+    dimension,
+    parse_item_input,
+    stock_fields_from_input,
+)
 
 router = APIRouter()
 
@@ -95,24 +102,26 @@ class CreateShoppingItemRequest(BaseModel):
 
 @router.post("/shopping-list")
 def create_shopping_item(body: CreateShoppingItemRequest, user_id: Optional[str] = Depends(get_current_user_id)):
-    clean_name = _clean_name(body.name)
-    if not clean_name:
-        raise HTTPException(status_code=422, detail="An item needs a name.")
+    try:
+        parsed = parse_item_input(body.name, quantity=body.quantity, unit=body.unit)
+    except QuantityError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    qty = str(body.quantity).strip() if body.quantity not in (None, "") else None
-    unit = (body.unit or "").strip() or None
-    label = f"{qty} {unit}".strip() if qty and unit else (qty or "enough")
-    tracking_mode = "exact" if qty and unit else "approximate"
+    clean_name = parsed["name"]
+    resolved_storage: StorageLocation = body.storage or detect_storage(clean_name)  # type: ignore[assignment]
+    is_exact = parsed["tracking_mode"] == "exact"
 
     row = {
         "name": clean_name,
-        "quantity_label": label,
-        "quantity": qty,
-        "unit": unit,
-        "tracking_mode": tracking_mode,
-        "stock_status": "enough",
+        "quantity_label": parsed["quantity_label"] or "enough",
+        "quantity": parsed["quantity"] if is_exact else None,
+        "unit": parsed["unit"] if is_exact else None,
+        "purchase_quantity": parsed["quantity"] if is_exact else None,
+        "purchase_unit": parsed["unit"] if is_exact else None,
+        "tracking_mode": parsed["tracking_mode"],
+        "stock_status": parsed["stock_status"] if parsed["stock_status"] in {"enough", "low", "out"} else "enough",
         "brand_variant": _clean_name(body.brand_variant or "") or None,
-        "storage": body.storage or "pantry",
+        "storage": resolved_storage,
         "checked": False,
     }
     if user_id:
@@ -170,31 +179,42 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest, user_id: Optiona
     for row in rows_to_move:
         if not visible_to(row, user_id):
             continue
-        item_name = _clean_name(row.get("name") or "")
-        if not item_name:
+        raw_name = _clean_name(row.get("name") or "")
+        if not raw_name:
             continue
         brand = _clean_name(row.get("brand_variant") or "") or None
+        raw_qty = row.get("purchase_quantity") if row.get("purchase_quantity") not in (None, "") else row.get("quantity")
+        raw_unit = row.get("purchase_unit") or row.get("unit")
+        try:
+            parsed = parse_item_input(
+                raw_name,
+                quantity=raw_qty,
+                unit=raw_unit,
+                quantity_label=(row.get("quantity_label") or "").strip() or None,
+                tracking_mode=row.get("tracking_mode"),
+            )
+        except QuantityError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        item_name = parsed["name"]
+        target_storage = row.get("storage") or payload.storage
+        if payload.storage and row.get("storage") is None:
+            target_storage = payload.storage
+        elif payload.storage:
+            target_storage = payload.storage
         incoming = {
             "name": item_name,
-            "quantity_label": (row.get("quantity_label") or "").strip() or None,
-            "quantity": row.get("purchase_quantity") if row.get("purchase_quantity") not in (None, "") else row.get("quantity"),
-            "unit": row.get("purchase_unit") or row.get("unit"),
-            "tracking_mode": row.get("tracking_mode"),
-            "storage": payload.storage,
+            "quantity_label": parsed["quantity_label"] or "enough",
+            "quantity": parsed["quantity"],
+            "unit": parsed["unit"],
+            "tracking_mode": parsed["tracking_mode"],
+            "stock_status": parsed["stock_status"],
+            "storage": target_storage,
             "brand_variant": brand,
             "is_staple": False,
-            "use_soon": _infer_use_soon(item_name, payload.storage),
+            "use_soon": _infer_use_soon(item_name, target_storage),
             "expiry_date": row.get("expiry_date"),
         }
-        if not incoming["quantity_label"] and incoming["quantity"] in (None, ""):
-            incoming["quantity_label"] = "enough"
-        if incoming["quantity"] in (None, "") or not incoming["unit"]:
-            try:
-                fields = stock_fields_from_input(incoming)
-            except QuantityError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            incoming.update(fields)
-        key = (identity(item_name), payload.storage, (brand or "").lower(), incoming.get("expiry_date") or None)
+        key = (identity(item_name), target_storage, (brand or "").lower(), incoming.get("expiry_date") or None)
         moved_ids.append(str(row["id"]))
         stored = existing_by_key.get(key)
         if key in pending:
@@ -250,33 +270,177 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest, user_id: Optiona
     }
 
 
+def _pick_pantry_target(
+    pantry_rows: list[dict],
+    item_name: str,
+    storage: str,
+    brand: Optional[str],
+    expiry_date: Optional[str],
+    incoming_mode: str,
+    incoming_unit: Optional[str],
+    explicit_id: Optional[str] = None,
+) -> Optional[dict]:
+    pantry_by_id = {str(r["id"]): r for r in pantry_rows if r.get("id") is not None}
+    brand_key = (brand or "").lower()
+    exp_key = expiry_date or None
+
+    if explicit_id and str(explicit_id) in pantry_by_id:
+        cand = pantry_by_id[str(explicit_id)]
+        if (
+            cand.get("storage") == storage
+            and _clean_name(cand.get("brand_variant") or "").lower() == brand_key
+            and (cand.get("expiry_date") or None) == exp_key
+        ):
+            return cand
+
+    inc_family = None
+    if incoming_mode == "exact" and incoming_unit:
+        try:
+            inc_family = dimension(incoming_unit)
+        except QuantityError:
+            inc_family = None
+
+    candidates = [
+        cand
+        for cand in pantry_rows
+        if identity(cand.get("name") or "") == identity(item_name)
+        and (cand.get("storage") or "pantry") == storage
+        and _clean_name(cand.get("brand_variant") or "").lower() == brand_key
+        and (cand.get("expiry_date") or None) == exp_key
+    ]
+    if not candidates:
+        return None
+
+    if inc_family:
+        for cand in candidates:
+            if cand.get("tracking_mode") == "exact" and cand.get("unit"):
+                try:
+                    if dimension(cand["unit"]) == inc_family:
+                        return cand
+                except QuantityError:
+                    continue
+        for cand in candidates:
+            if cand.get("tracking_mode") != "exact":
+                return cand
+        return None
+
+    for cand in candidates:
+        if cand.get("tracking_mode") != "exact":
+            return cand
+    return candidates[0]
+
+
 @router.post("/shopping-list/transfer")
 def transfer_shopping_items(body: ShoppingTransferRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
 
-    # Try RPC first if available in database
-    lines_payload = [line.model_dump() for line in body.lines]
-    try:
-        rpc_res = supabase.rpc(
-            "shopping_transfer",
+    pantry_rows = [row for row in (supabase.table("pantry_items").select("*").execute().data or []) if visible_to(row, user_id)]
+    shop_rows = [row for row in (supabase.table("shopping_list").select("*").execute().data or []) if visible_to(row, user_id)]
+    shop_by_id = {str(r["id"]): r for r in shop_rows}
+
+    prepared_lines: list[tuple[dict, dict, Optional[dict]]] = []
+    rpc_lines_payload: list[dict] = []
+    needs_approx_to_exact_upgrade = False
+
+    for line in body.lines:
+        s_row = shop_by_id.get(str(line.shopping_item_id))
+        raw_name = _clean_name(line.name or (s_row.get("name") if s_row else "") or "")
+        raw_qty = line.quantity if line.quantity not in (None, "") else (
+            s_row.get("purchase_quantity") if s_row and s_row.get("purchase_quantity") not in (None, "") else (s_row.get("quantity") if s_row else None)
+        )
+        raw_unit = line.unit or (s_row.get("purchase_unit") if s_row else None) or (s_row.get("unit") if s_row else None)
+        raw_mode = line.tracking_mode or (s_row.get("tracking_mode") if s_row else None)
+        raw_label = s_row.get("quantity_label") if s_row and line.quantity in (None, "") and line.tracking_mode != "approximate" else None
+
+        if line.tracking_mode == "approximate" and line.quantity in (None, ""):
+            raw_qty = None
+            raw_unit = None
+            raw_label = line.stock_status or "enough"
+
+        try:
+            parsed = parse_item_input(
+                raw_name or "item",
+                quantity=raw_qty,
+                unit=raw_unit,
+                quantity_label=raw_label,
+                tracking_mode=raw_mode,
+                stock_status=line.stock_status or "enough",
+            )
+        except QuantityError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        item_name = parsed["name"]
+        resolved_storage = line.storage or (s_row.get("storage") if s_row else None) or detect_storage(item_name)
+        brand = _clean_name(line.brand_variant or (s_row.get("brand_variant") if s_row else "") or "") or None
+        expiry = line.expiry_date or (s_row.get("expiry_date") if s_row else None) or None
+        use_soon_flag = bool(line.use_soon) or _infer_use_soon(item_name, resolved_storage)  # type: ignore[arg-type]
+
+        incoming = {
+            "name": item_name,
+            "tracking_mode": parsed["tracking_mode"],
+            "quantity": parsed["quantity"],
+            "unit": parsed["unit"],
+            "stock_status": parsed["stock_status"] if parsed["stock_status"] in {"enough", "low", "out"} else "enough",
+            "quantity_label": parsed["quantity_label"],
+            "quantity_needs_review": parsed["quantity_needs_review"],
+            "storage": resolved_storage,
+            "brand_variant": brand,
+            "expiry_date": expiry,
+            "use_soon": use_soon_flag,
+        }
+        target = _pick_pantry_target(
+            pantry_rows,
+            item_name=item_name,
+            storage=resolved_storage,
+            brand=brand,
+            expiry_date=expiry,
+            incoming_mode=incoming["tracking_mode"],
+            incoming_unit=incoming["unit"],
+            explicit_id=line.target_pantry_item_id,
+        )
+        if target is not None and target.get("tracking_mode") != "exact" and incoming["tracking_mode"] == "exact":
+            needs_approx_to_exact_upgrade = True
+
+        prepared_lines.append((s_row, incoming, target))  # type: ignore[arg-type]
+        rpc_lines_payload.append(
             {
-                "p_user_id": user_id,
-                "p_key": body.idempotency_key,
-                "p_lines": lines_payload,
-            },
-        ).execute()
-        if rpc_res.data:
-            data = rpc_res.data
-            if data.get("status") == "conflict":
-                conflicts = data.get("conflicts") or []
-                msg = conflicts[0].get("reason") if conflicts else "Transfer conflict."
-                raise HTTPException(status_code=409, detail=msg)
-            return data
-    except Exception as exc:
-        if isinstance(exc, HTTPException):
-            raise
-        # RPC not present or failed, fall back to Python-level atomic execution
-        pass
+                "shopping_item_id": line.shopping_item_id,
+                "name": item_name,
+                "tracking_mode": incoming["tracking_mode"],
+                "quantity": incoming["quantity"],
+                "unit": incoming["unit"],
+                "stock_status": incoming["stock_status"],
+                "brand_variant": brand,
+                "storage": resolved_storage,
+                "expiry_date": expiry,
+                "use_soon": use_soon_flag,
+                "target_pantry_item_id": str(target["id"]) if target and target.get("id") else None,
+            }
+        )
+
+    # Try RPC first if available in database and no approximate->exact in-place upgrade is required.
+    if not needs_approx_to_exact_upgrade:
+        try:
+            rpc_res = supabase.rpc(
+                "shopping_transfer",
+                {
+                    "p_user_id": user_id,
+                    "p_key": body.idempotency_key,
+                    "p_lines": rpc_lines_payload,
+                },
+            ).execute()
+            if rpc_res.data:
+                data = rpc_res.data
+                if data.get("status") == "conflict":
+                    conflicts = data.get("conflicts") or []
+                    msg = conflicts[0].get("reason") if conflicts else "Transfer conflict."
+                    raise HTTPException(status_code=409, detail=msg)
+                return data
+        except Exception as exc:
+            if isinstance(exc, HTTPException):
+                raise
+            # RPC not present or failed, fall back to Python-level execution
+            pass
 
     # Python-level transfer fallback
     events = supabase.table("inventory_events").select("*").eq("idempotency_key", body.idempotency_key).execute().data or []
@@ -294,75 +458,51 @@ def transfer_shopping_items(body: ShoppingTransferRequest, user_id: Optional[str
             "items": [],
         }
 
-    pantry_rows = [row for row in (supabase.table("pantry_items").select("*").execute().data or []) if visible_to(row, user_id)]
-    pantry_by_id = {str(r["id"]): r for r in pantry_rows}
-
-    shop_rows = [row for row in (supabase.table("shopping_list").select("*").execute().data or []) if visible_to(row, user_id)]
-    shop_by_id = {str(r["id"]): r for r in shop_rows}
-
     moved_ids = []
     updated_count = 0
     inserted_rows = []
+    affected_rows = []
     deltas = []
 
-    for line in body.lines:
-        s_row = shop_by_id.get(str(line.shopping_item_id))
+    for s_row, incoming, preselected_target in prepared_lines:
         if not s_row:
             continue
         moved_ids.append(s_row["id"])
-        item_name = _clean_name(line.name or s_row.get("name") or "")
-        incoming = {
-            "name": item_name,
-            "tracking_mode": line.tracking_mode or "approximate",
-            "quantity": line.quantity,
-            "unit": line.unit,
-            "stock_status": line.stock_status or "enough",
-            "storage": line.storage,
-            "brand_variant": _clean_name(line.brand_variant or "") or None,
-            "expiry_date": line.expiry_date,
-            "use_soon": bool(line.use_soon),
-        }
-        try:
-            fields = stock_fields_from_input(incoming)
-        except QuantityError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
-        incoming.update(fields)
-
-        target = None
-        if line.target_pantry_item_id and str(line.target_pantry_item_id) in pantry_by_id:
-            candidate = pantry_by_id[str(line.target_pantry_item_id)]
-            if candidate.get("storage") == incoming["storage"] and (candidate.get("brand_variant") or "").lower() == (incoming["brand_variant"] or "").lower():
-                target = candidate
-        if not target:
-            # Match existing batch
-            for cand in pantry_rows:
-                if (identity(cand.get("name") or "") == identity(item_name)
-                    and cand.get("storage") == incoming["storage"]
-                    and (cand.get("brand_variant") or "").lower() == (incoming["brand_variant"] or "").lower()
-                    and (cand.get("expiry_date") or None) == (incoming.get("expiry_date") or None)):
-                    target = cand
-                    break
+        target = _pick_pantry_target(
+            pantry_rows,
+            item_name=incoming["name"],
+            storage=incoming["storage"],
+            brand=incoming["brand_variant"],
+            expiry_date=incoming["expiry_date"],
+            incoming_mode=incoming["tracking_mode"],
+            incoming_unit=incoming["unit"],
+            explicit_id=str(preselected_target["id"]) if preselected_target and preselected_target.get("id") else None,
+        )
 
         action, result = restock(target, incoming, user_id=user_id)
         if not user_id:
             result.pop("user_id", None)
         if action == "add" and target and target.get("id"):
-            supabase.table("pantry_items").update({
+            updated = supabase.table("pantry_items").update({
                 "quantity": result.get("quantity"),
                 "unit": result.get("unit"),
                 "tracking_mode": result.get("tracking_mode"),
                 "stock_status": result.get("stock_status"),
                 "quantity_label": result.get("quantity_label"),
                 "use_soon": bool(target.get("use_soon")) or incoming["use_soon"],
-            }).eq("id", target["id"]).execute()
-            target.update(result)
+            }).eq("id", target["id"]).execute().data or []
+            target.update(updated[0] if updated else result)
             updated_count += 1
+            affected_rows.append(dict(target))
             deltas.append({"pantry_item_id": target["id"], "op": "add"})
+        elif action == "keep" and target:
+            affected_rows.append(dict(target))
         else:
             ins = supabase.table("pantry_items").insert(result).execute().data or []
             if ins:
                 inserted_rows.append(ins[0])
                 pantry_rows.append(ins[0])
+                affected_rows.append(ins[0])
                 deltas.append({"pantry_item_id": ins[0]["id"], "op": "insert"})
 
         supabase.table("shopping_list").delete().eq("id", s_row["id"]).execute()
@@ -392,6 +532,6 @@ def transfer_shopping_items(body: ShoppingTransferRequest, user_id: Optional[str
         "inserted_count": len(inserted_rows),
         "updated_count": updated_count,
         "conflicts": [],
-        "items": inserted_rows,
+        "items": affected_rows,
     }
 

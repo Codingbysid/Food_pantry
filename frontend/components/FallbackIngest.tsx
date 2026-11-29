@@ -6,17 +6,35 @@ const MAX_IMAGES = 8;
 
 type Shot = { file: File; url: string };
 
+const REASON_LABELS: Record<string, string> = {
+  instagram_login_wall: "Instagram login wall",
+  instagram_rate_limited: "Rate limited by Instagram",
+  download_timeout: "Download timed out",
+  video_unavailable: "Video unavailable",
+  parse_failed: "Extraction needs more detail",
+};
+
 export function FallbackIngest({
   message,
+  reason,
   busy,
+  initialCaption = "",
+  onCaptionChange,
   onSubmit,
+  onManualCreate,
+  onLoadSample,
 }: {
   message: string;
+  reason?: string | null;
   busy: boolean;
+  initialCaption?: string;
+  onCaptionChange?: (caption: string) => void;
   onSubmit: (caption: string, images: File[]) => void;
+  onManualCreate?: () => void;
+  onLoadSample?: () => void;
 }) {
   const [tab, setTab] = useState<"caption" | "screenshots">("caption");
-  const [caption, setCaption] = useState("");
+  const [caption, setCaption] = useState(initialCaption);
   const [images, setImages] = useState<Shot[]>([]);
   const [dragOver, setDragOver] = useState(false);
   const [localError, setLocalError] = useState("");
@@ -31,6 +49,11 @@ export function FallbackIngest({
       imagesRef.current.forEach((shot) => URL.revokeObjectURL(shot.url));
     };
   }, []);
+
+  function updateCaption(next: string) {
+    setCaption(next);
+    onCaptionChange?.(next);
+  }
 
   function addFiles(list: FileList | File[]) {
     const incoming = Array.from(list).filter((file) => file.type.startsWith("image/"));
@@ -70,9 +93,16 @@ export function FallbackIngest({
     );
   }
 
+  const reasonBadge = reason ? REASON_LABELS[reason] : null;
+
   return (
     <form onSubmit={submit} aria-busy={busy} className="rounded-3xl bg-card p-4 ring-1 ring-black/5">
-      <p className="font-serif text-3xl leading-tight">Couldn’t read that Reel</p>
+      {reasonBadge ? (
+        <span className="inline-block rounded-full bg-banner px-3 py-1 text-xs font-semibold text-banner-ink">
+          {reasonBadge}
+        </span>
+      ) : null}
+      <p className="mt-2 font-serif text-3xl leading-tight">Finish importing this recipe</p>
       <p className="mt-2 text-muted">{message}</p>
 
       <div role="tablist" aria-label="How to finish this recipe" className="mt-4 grid grid-cols-2 gap-2">
@@ -117,8 +147,8 @@ export function FallbackIngest({
         <textarea
           id="caption"
           value={caption}
-          onChange={(event) => setCaption(event.target.value)}
-          rows={8}
+          onChange={(event) => updateCaption(event.target.value)}
+          rows={7}
           placeholder="Paste the Reel caption, including ingredients and steps if they’re written out."
           className="mt-2 w-full rounded-2xl bg-[#f6f1e8] px-3 py-3 text-base leading-relaxed outline-none ring-1 ring-transparent focus:ring-herb"
         />
@@ -165,7 +195,6 @@ export function FallbackIngest({
           <ul className="mt-3 grid grid-cols-3 gap-2">
             {images.map((shot, index) => (
               <li key={shot.url} className="relative">
-                {/* Local blob previews are not remote images. */}
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={shot.url} alt="" className="h-24 w-full rounded-xl object-cover" />
                 <button
@@ -193,9 +222,34 @@ export function FallbackIngest({
         disabled={busy}
         className="mt-4 h-12 w-full rounded-2xl bg-herb text-base font-semibold text-white disabled:opacity-60"
       >
-        {busy ? "Reading caption & screenshots..." : "Extract recipe"}
+        {busy ? "Extracting ingredients & steps…" : "Extract recipe"}
       </button>
       <p className="mt-2 text-center text-sm text-muted">Uses the caption and any screenshots together.</p>
+
+      {onManualCreate || onLoadSample ? (
+        <div className="mt-4 flex flex-wrap gap-2 border-t border-line pt-4">
+          {onManualCreate ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onManualCreate}
+              className="h-11 flex-1 rounded-2xl bg-[#f6f1e8] px-3 text-sm font-semibold text-ink hover:bg-black/5"
+            >
+              Write recipe manually
+            </button>
+          ) : null}
+          {onLoadSample ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={onLoadSample}
+              className="h-11 flex-1 rounded-2xl bg-[#e7f3ef] px-3 text-sm font-semibold text-herb hover:opacity-90"
+            >
+              Try a Sample Recipe
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </form>
   );
 }

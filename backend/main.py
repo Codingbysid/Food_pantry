@@ -1,23 +1,31 @@
+import logging
 import os
 from datetime import datetime, timezone
 from typing import Optional
+from uuid import uuid4
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from supabase import create_client
 
 from auth import get_current_user_id
 from schemas import IngestUrlRequest, RecipeCreate
-from schemas_adapt import AdaptRecipeRequest, PostCookRequest, SaveAdaptationRequest
+from schemas_adapt import AdaptRecipeRequest, PostCookRequest, SaveAdaptationRequest, UnifiedChatRequest
 from schemas_pantry import BulkConfirmRequest, PantryItemUpdate, PantryMatchRequest, StaplesSyncRequest
-from services.identity import same_identity
-from services.inventory import visible_to
-from services.quantity import QuantityError, stock_fields_from_input
+from services.identity import identity, same_identity
+from services.inventory import restock, visible_to
+from services.quantity import QuantityError, parse_item_input, stock_fields_from_input
 from routes_inventory import router as inventory_router
 from routes_shopping import router as shopping_router
-from services.adapter import adapt_recipe_with_pantry
-from services.extractor import extract_recipe_from_fallback, extract_recipe_from_reel
+from services.adapter import adapt_recipe_with_pantry, suggest_dishes_from_pantry
+from services.extractor import (
+    extract_recipe_from_fallback,
+    extract_recipe_from_reel,
+    normalize_instagram_url,
+)
 from services.pantry_parser import parse_grocery_input
 from services.recommender import rank_recipes_for_tonight
 from routes_profile import DEFAULT_CATEGORIES, router as profile_router
@@ -25,12 +33,61 @@ from routes_health import router as health_router
 
 load_dotenv(override=True)
 
+logger = logging.getLogger("pantry.api")
+
 app = FastAPI(title="Pantry API", version="0.1.0")
 app.include_router(health_router)
 
 app.include_router(profile_router, prefix="/api")
 app.include_router(shopping_router, prefix="/api")
 app.include_router(inventory_router, prefix="/api")
+
+
+def _resolve_request_id(request: Request) -> str:
+    existing = getattr(request.state, "request_id", None)
+    if existing:
+        return str(existing)
+    incoming = (request.headers.get("X-Request-Id") or "").strip()
+    request_id = incoming[:64] if incoming else str(uuid4())
+    request.state.request_id = request_id
+    return request_id
+
+
+@app.middleware("http")
+async def attach_request_id(request: Request, call_next):
+    request_id = _resolve_request_id(request)
+    response = await call_next(request)
+    response.headers["X-Request-Id"] = request_id
+    return response
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+    request_id = _resolve_request_id(request)
+    if exc.status_code >= 500:
+        logger.error("request_id=%s path=%s error=%s", request_id, request.url.path, exc.detail)
+    headers = dict(exc.headers or {})
+    headers["X-Request-Id"] = request_id
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "request_id": request_id},
+        headers=headers,
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    request_id = _resolve_request_id(request)
+    logger.error("request_id=%s path=%s error=%r", request_id, request.url.path, exc)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Something went wrong on our end. Please try again in a moment.",
+            "request_id": request_id,
+        },
+        headers={"X-Request-Id": request_id},
+    )
+
 
 def _cors_origins() -> list[str]:
     defaults = ["http://localhost:3000", "http://127.0.0.1:3000"]
@@ -48,6 +105,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-Id"],
 )
 
 
@@ -75,27 +133,34 @@ def _categories_from_form(raw: Optional[str]) -> list[str]:
 
 
 def _normalize_source_url(url: str) -> str:
-    cleaned = (url or "").strip().rstrip("/")
-    if "?" in cleaned:
-        cleaned = cleaned.split("?")[0].rstrip("/")
-    return cleaned
+    return normalize_instagram_url(url)
 
 
 @app.post("/api/recipes/ingest-url")
 def ingest_url(body: IngestUrlRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     raw_url = body.url.strip()
     norm_url = _normalize_source_url(raw_url)
+    norm_trimmed = norm_url.rstrip("/")
     supabase = get_supabase()
     try:
         existing = (
             supabase.table("recipes")
             .select("*")
-            .or_(f"source_url.eq.{raw_url},source_url.eq.{norm_url}")
+            .or_(f"source_url.eq.{raw_url},source_url.eq.{norm_url},source_url.eq.{norm_trimmed}")
             .execute()
             .data
             or []
         )
         user_existing = [r for r in existing if visible_to(r, user_id)]
+        if not user_existing and norm_url:
+            all_rows = supabase.table("recipes").select("*").execute().data or []
+            user_existing = [
+                r
+                for r in all_rows
+                if visible_to(r, user_id)
+                and r.get("source_url")
+                and _normalize_source_url(str(r.get("source_url"))) == norm_url
+            ]
         if user_existing:
             return {
                 "status": "duplicate",
@@ -107,7 +172,7 @@ def ingest_url(body: IngestUrlRequest, user_id: Optional[str] = Depends(get_curr
         pass
 
     categories = body.user_categories or DEFAULT_CATEGORIES
-    return extract_recipe_from_reel(raw_url, categories, body.fallback_caption)
+    return extract_recipe_from_reel(norm_url or raw_url, categories, body.fallback_caption)
 
 
 @app.post("/api/recipes/ingest-fallback")
@@ -134,6 +199,8 @@ def create_recipe(body: RecipeCreate, user_id: Optional[str] = Depends(get_curre
     supabase = get_supabase()
     payload = body.model_dump()
     payload["title"] = body.title.strip()
+    if payload.get("source_url"):
+        payload["source_url"] = _normalize_source_url(payload["source_url"])
     if user_id:
         payload["user_id"] = user_id
     result = supabase.table("recipes").insert(payload).execute()
@@ -195,12 +262,7 @@ def _recipe_or_404(supabase, recipe_id: str, user_id: Optional[str] = None) -> d
     return rows[0]
 
 
-@app.post("/api/recipes/{recipe_id}/adapt")
-def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest, user_id: Optional[str] = Depends(get_current_user_id)):
-    if not body.user_message.strip():
-        raise HTTPException(status_code=422, detail="Tell the recipe what to change.")
-    supabase = get_supabase()
-    recipe = _recipe_or_404(supabase, recipe_id, user_id)
+def _load_user_pantry_and_profile(supabase, user_id: Optional[str]) -> tuple[list[dict], dict]:
     all_pantry = supabase.table("pantry_items").select("*").execute().data or []
     pantry = [row for row in all_pantry if visible_to(row, user_id)]
     prof_query = supabase.table("user_profile").select("*")
@@ -208,6 +270,21 @@ def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest, user_id: Option
         prof_query = prof_query.eq("user_id", user_id)
     profiles = prof_query.limit(1).execute().data or []
     profile = profiles[0] if profiles else {"dietary_rules": [], "allergies": [], "custom_categories": []}
+    return pantry, profile
+
+
+@app.post("/api/recipes/{recipe_id}/adapt")
+def adapt_saved_recipe(
+    recipe_id: str,
+    body: AdaptRecipeRequest,
+    request: Request,
+    user_id: Optional[str] = Depends(get_current_user_id),
+):
+    if not body.user_message.strip():
+        raise HTTPException(status_code=422, detail="Tell the recipe what to change.")
+    supabase = get_supabase()
+    recipe = _recipe_or_404(supabase, recipe_id, user_id)
+    pantry, profile = _load_user_pantry_and_profile(supabase, user_id)
     try:
         current = body.current_adaptation.model_dump() if body.current_adaptation else None
         return adapt_recipe_with_pantry(
@@ -219,12 +296,137 @@ def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest, user_id: Option
             current,
         )
     except Exception as exc:
-        import traceback
-        traceback.print_exc()
+        logger.error(
+            "request_id=%s path=%s error=%r",
+            _resolve_request_id(request),
+            request.url.path,
+            exc,
+        )
         raise HTTPException(
             status_code=502,
-            detail=f"Could not adapt that recipe: {str(exc)}",
+            detail="Could not adapt that recipe right now. Please try again in a moment.",
         ) from exc
+
+
+@app.post("/api/chat")
+def chat_endpoint(
+    body: UnifiedChatRequest,
+    request: Request,
+    user_id: Optional[str] = Depends(get_current_user_id),
+):
+    message = body.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="Enter a message to start cooking or adapting.")
+
+    supabase = get_supabase()
+    pantry, profile = _load_user_pantry_and_profile(supabase, user_id)
+    all_recipes = supabase.table("recipes").select("*").order("created_at", desc=True).execute().data or []
+    recipes = [row for row in all_recipes if visible_to(row, user_id)]
+
+    resolved_mode = body.mode
+    if resolved_mode is None:
+        resolved_mode = "adapt_saved" if body.recipe_id else "pantry_cook"
+
+    if resolved_mode == "adapt_saved":
+        target_recipe: Optional[dict] = None
+        if body.recipe_id:
+            target_recipe = _recipe_or_404(supabase, body.recipe_id, user_id)
+        elif len(recipes) == 1:
+            target_recipe = recipes[0]
+        elif len(recipes) > 1:
+            lowered = message.lower()
+            matched = [r for r in recipes if (r.get("title") or "").strip().lower() in lowered]
+            if len(matched) == 1:
+                target_recipe = matched[0]
+            else:
+                raise HTTPException(status_code=422, detail="Choose which saved recipe you want to adapt.")
+        else:
+            raise HTTPException(
+                status_code=422,
+                detail="You have no saved recipes yet. Switch to Cook with my pantry or add a recipe first.",
+            )
+
+        try:
+            current = body.current_adaptation.model_dump() if body.current_adaptation else None
+            adaptation = adapt_recipe_with_pantry(
+                target_recipe,
+                pantry,
+                profile,
+                message,
+                body.chat_history,
+                current,
+            )
+        except Exception as exc:
+            logger.error(
+                "request_id=%s path=%s error=%r",
+                _resolve_request_id(request),
+                request.url.path,
+                exc,
+            )
+            raise HTTPException(
+                status_code=502,
+                detail="Could not adapt that recipe right now. Please try again in a moment.",
+            ) from exc
+
+        suggestion_card = {
+            "title": adaptation.get("adapted_title") or target_recipe.get("title") or "Adapted Recipe",
+            "prep_time_minutes": adaptation.get("prep_time_minutes") or target_recipe.get("prep_time_minutes"),
+            "servings": adaptation.get("servings") or target_recipe.get("servings") or 2,
+            "summary": adaptation.get("impact_summary") or "",
+            "matched_pantry_items": [item.get("name", "") for item in pantry if item.get("name")],
+            "use_soon_used": [item.get("name", "") for item in pantry if item.get("use_soon") and item.get("name")],
+            "optional_swaps_or_missing": adaptation.get("missing_for_shopping_list") or [],
+            "ingredients": adaptation.get("adapted_ingredients") or [],
+            "steps": adaptation.get("adapted_steps") or [],
+            "tags": target_recipe.get("tags") or [],
+            "allergy_warnings": adaptation.get("allergy_warnings") or [],
+            "source_type": "saved_recipe",
+            "recipe_id": target_recipe.get("id"),
+        }
+        return {
+            "mode": "adapt_saved",
+            "source_type": "saved_recipe",
+            "recipe_id": target_recipe.get("id"),
+            "recipe_title": target_recipe.get("title"),
+            "assistant_reply": adaptation.get("impact_summary") or "Updated your saved recipe.",
+            "clarifying_question": adaptation.get("clarifying_question"),
+            "suggestions": [suggestion_card],
+            "adaptation": {**adaptation, "source_type": "saved_recipe"},
+            "pantry_count": len(pantry),
+        }
+
+    try:
+        result = suggest_dishes_from_pantry(
+            pantry,
+            profile,
+            message,
+            body.chat_history,
+        )
+    except Exception as exc:
+        logger.error(
+            "request_id=%s path=%s error=%r",
+            _resolve_request_id(request),
+            request.url.path,
+            exc,
+        )
+        raise HTTPException(
+            status_code=502,
+            detail="Could not generate pantry meal ideas right now. Please try again in a moment.",
+        ) from exc
+
+    suggestions = []
+    for item in result.get("suggestions") or []:
+        suggestions.append({**item, "source_type": "ai_suggestion"})
+
+    return {
+        "mode": "pantry_cook",
+        "source_type": "ai_suggestion",
+        "assistant_reply": result.get("assistant_reply") or "Here are concrete dishes you can cook from your pantry.",
+        "clarifying_question": result.get("clarifying_question"),
+        "suggestions": suggestions,
+        "adaptation": None,
+        "pantry_count": len(pantry),
+    }
 
 
 @app.get("/api/recipes/{recipe_id}/adaptations")
@@ -299,12 +501,29 @@ def _request_user(user_id: Optional[str]) -> Optional[str]:
 def _pantry_row(item, user_id: Optional[str] = None) -> dict:
     expiry = (item.expiry_date or "").strip() or None
     payload = item.model_dump()
+    clean_name = _clean_name(item.name)
+    has_pack = payload.get("package_count") not in (None, "") and payload.get("package_size") not in (None, "")
     try:
-        fields = stock_fields_from_input(payload)
+        if has_pack:
+            fields = stock_fields_from_input(payload)
+        else:
+            parsed = parse_item_input(
+                clean_name,
+                quantity=payload.get("quantity"),
+                unit=payload.get("unit"),
+                quantity_label=payload.get("quantity_label"),
+                tracking_mode=payload.get("tracking_mode"),
+                stock_status=payload.get("stock_status"),
+            )
+            clean_name = parsed.pop("name")
+            if payload.get("low_stock_threshold") not in (None, ""):
+                fields = stock_fields_from_input({**payload, **parsed})
+            else:
+                fields = parsed
     except QuantityError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     row = {
-        "name": _clean_name(item.name),
+        "name": clean_name,
         "storage": item.storage,
         "brand_variant": (item.brand_variant or "").strip() or None,
         "is_staple": item.is_staple,
@@ -354,20 +573,72 @@ def confirm_groceries(body: BulkConfirmRequest, user_id: Optional[str] = Depends
 
     supabase = get_supabase()
     if body.destination == "pantry":
-        payload = [_pantry_row(item, user_id) for item in rows]
-        result = supabase.table("pantry_items").insert(payload).execute()
+        from routes_shopping import _pick_pantry_target
+
+        existing_rows = [
+            r for r in (supabase.table("pantry_items").select("*").execute().data or []) if visible_to(r, user_id)
+        ]
+        saved_items = []
+        for item in rows:
+            incoming = _pantry_row(item, user_id)
+            target = _pick_pantry_target(
+                existing_rows,
+                item_name=incoming["name"],
+                storage=incoming["storage"],
+                brand=incoming.get("brand_variant"),
+                expiry_date=incoming.get("expiry_date"),
+                incoming_mode=incoming["tracking_mode"],
+                incoming_unit=incoming.get("unit"),
+            )
+            action, merged = restock(target, incoming, user_id=user_id)
+            if not user_id:
+                merged.pop("user_id", None)
+            if action == "add" and target and target.get("id"):
+                upd = (
+                    supabase.table("pantry_items")
+                    .update(
+                        {
+                            "quantity": merged.get("quantity"),
+                            "unit": merged.get("unit"),
+                            "tracking_mode": merged.get("tracking_mode"),
+                            "stock_status": merged.get("stock_status"),
+                            "quantity_label": merged.get("quantity_label"),
+                            "use_soon": bool(target.get("use_soon")) or incoming["use_soon"],
+                            "is_staple": bool(target.get("is_staple")) or incoming["is_staple"],
+                        }
+                    )
+                    .eq("id", target["id"])
+                    .execute()
+                    .data
+                    or []
+                )
+                target.update(upd[0] if upd else merged)
+                saved_items.append(dict(target))
+            elif action == "keep" and target:
+                saved_items.append(dict(target))
+            else:
+                ins = supabase.table("pantry_items").insert(merged).execute().data or []
+                if ins:
+                    existing_rows.append(ins[0])
+                    saved_items.append(ins[0])
+        return {"destination": body.destination, "items": saved_items}
     else:
         payload = []
         for item in rows:
             stock = _pantry_row(item, user_id)
+            is_exact = stock.get("tracking_mode") == "exact"
             payload.append(
                 {
                     "name": stock["name"],
                     "quantity_label": stock.get("quantity_label"),
                     "tracking_mode": stock.get("tracking_mode"),
-                    "quantity": stock.get("quantity"),
-                    "unit": stock.get("unit"),
+                    "quantity": stock.get("quantity") if is_exact else None,
+                    "unit": stock.get("unit") if is_exact else None,
+                    "purchase_quantity": stock.get("quantity") if is_exact else None,
+                    "purchase_unit": stock.get("unit") if is_exact else None,
                     "stock_status": stock.get("stock_status"),
+                    "storage": stock.get("storage"),
+                    "brand_variant": stock.get("brand_variant"),
                     **({"user_id": user_id} if user_id else {}),
                 }
             )

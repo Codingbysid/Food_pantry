@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { cookConfirm, cookPreview, cookUndo } from "@/lib/api";
+import { useEffect, useRef, useState } from "react";
+import { cookConfirm, cookPreview, undoCookEvent } from "@/lib/api";
 import type { MealPlanResult } from "@/lib/pantry";
 import { calculateRemaining } from "@/lib/quantity";
+import { useToast } from "./ToastProvider";
 
 type Props = {
   recipeId?: string;
@@ -15,6 +16,15 @@ type Props = {
   onClose: () => void;
 };
 
+type EditableCookLine = {
+  pantry_item_id: string;
+  skip: boolean;
+  usage_quantity: string;
+  usage_unit: string;
+  expected_quantity: string | null;
+  approximate_status: "unchanged" | "enough" | "low" | "out";
+};
+
 export function CookSheet({
   recipeTitle,
   ingredients,
@@ -23,6 +33,7 @@ export function CookSheet({
   open,
   onClose,
 }: Props) {
+  const { toast } = useToast();
   const [plan, setPlan] = useState<MealPlanResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -30,19 +41,9 @@ export function CookSheet({
   const [lastEventId, setLastEventId] = useState<string | null>(null);
   const [undoing, setUndoing] = useState(false);
   const [notice, setNotice] = useState("");
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
-
-  // Editable lines state
-  const [linesState, setLinesState] = useState<
-    {
-      pantry_item_id: string;
-      skip: boolean;
-      usage_quantity: string;
-      usage_unit: string;
-      expected_quantity: string | null;
-      approximate_status: "unchanged" | "enough" | "low" | "out";
-    }[]
-  >([]);
+  const [cookEventId, setCookEventId] = useState(() => crypto.randomUUID());
+  const [linesState, setLinesState] = useState<EditableCookLine[]>([]);
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     if (!open) return;
@@ -53,6 +54,7 @@ export function CookSheet({
         setError("");
         setNotice("");
         setLastEventId(null);
+        setCookEventId(crypto.randomUUID());
       }
     });
 
@@ -64,11 +66,11 @@ export function CookSheet({
             res.lines.map((l) => ({
               pantry_item_id: l.pantry_item_id || "",
               skip: !l.pantry_item_id,
-              usage_quantity: l.proposed_usage || l.required_quantity || "",
-              usage_unit: l.proposed_unit || l.required_unit || "",
+              usage_quantity: l.unit_mismatch ? "" : l.proposed_usage || "",
+              usage_unit: l.available_unit || l.proposed_unit || l.required_unit || "",
               expected_quantity: l.available_quantity,
               approximate_status: "unchanged",
-            }))
+            })),
           );
         }
       })
@@ -87,46 +89,60 @@ export function CookSheet({
   if (!open) return null;
 
   async function handleConfirm() {
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setConfirming(true);
     setError("");
     try {
       const activeLines = linesState.flatMap((line, index) => {
         if (!line.pantry_item_id) return [];
         const exact = plan?.lines[index]?.tracking_mode === "exact";
+        const hasUsage = Boolean(line.usage_quantity.trim());
         return [
           {
             pantry_item_id: line.pantry_item_id,
             skip: line.skip,
-            usage_quantity: !exact || line.skip ? null : line.usage_quantity || null,
-            usage_unit: !exact || line.skip ? null : line.usage_unit || null,
+            usage_quantity: !exact || line.skip || !hasUsage ? null : line.usage_quantity.trim(),
+            usage_unit: !exact || line.skip || !hasUsage ? null : line.usage_unit || null,
             expected_quantity: exact ? line.expected_quantity : null,
-            approximate_status: exact ? ("unchanged" as const) : line.approximate_status,
+            approximate_status:
+              line.skip || (exact && hasUsage) ? ("unchanged" as const) : line.approximate_status,
           },
         ];
       });
 
-      const res = await cookConfirm(idempotencyKey, activeLines);
-      setLastEventId(res.event_id);
+      const res = await cookConfirm(cookEventId, activeLines);
+      const resolvedEventId = res.cook_event_id || res.event_id || cookEventId;
+      setLastEventId(resolvedEventId);
       setNotice("Pantry stock updated.");
+      toast("Pantry deductions saved. Tap Undo in the sheet if needed.", "success");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to update pantry stock.");
+      const msg = err instanceof Error ? err.message : "Failed to update pantry stock.";
+      setError(msg);
+      toast(msg, "error");
     } finally {
       setConfirming(false);
+      submitLockRef.current = false;
     }
   }
 
   async function handleUndo() {
-    if (!lastEventId) return;
+    if (!lastEventId || submitLockRef.current) return;
+    submitLockRef.current = true;
     setUndoing(true);
     setError("");
     try {
-      await cookUndo(lastEventId);
+      await undoCookEvent(lastEventId);
       setLastEventId(null);
-      setNotice("Pantry deduction undone.");
+      setNotice("Pantry deduction undone — previous quantities restored.");
+      toast("Restored previous pantry quantities.", "success");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not undo pantry update.");
+      const msg = err instanceof Error ? err.message : "Could not undo pantry update.";
+      setError(msg);
+      toast(msg, "error");
     } finally {
       setUndoing(false);
+      submitLockRef.current = false;
     }
   }
 
@@ -143,7 +159,7 @@ export function CookSheet({
               Cook: {recipeTitle}
             </h2>
             <p className="mt-1 text-sm text-muted">
-              Review what was used before updating your pantry.
+              Preview current → projected stock before committing deductions.
             </p>
           </div>
           <button
@@ -156,28 +172,28 @@ export function CookSheet({
         </div>
 
         {error ? (
-          <p role="alert" className="mt-3 text-sm text-[#9a3412]">
+          <p role="alert" className="mt-3 rounded-2xl bg-[#fef2f2] px-3.5 py-2.5 text-sm text-[#9a3412]">
             {error}
           </p>
         ) : null}
 
         {notice ? (
-          <div className="mt-3 flex items-center justify-between rounded-2xl bg-[#e6f4ea] px-4 py-3 text-sm text-[#137333]">
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-2xl bg-[#e6f4ea] px-4 py-3 text-sm text-[#137333]">
             <span className="font-medium">{notice}</span>
             {lastEventId ? (
               <button
                 type="button"
                 onClick={handleUndo}
                 disabled={undoing}
-                className="underline font-semibold text-[#137333] hover:opacity-80"
+                className="shrink-0 rounded-xl bg-white/80 px-3 py-1.5 font-semibold text-[#137333] ring-1 ring-[#137333]/20 hover:bg-white disabled:opacity-50"
               >
-                {undoing ? "Undoing…" : "Undo pantry update"}
+                {undoing ? "Undoing…" : "Undo"}
               </button>
             ) : null}
           </div>
         ) : null}
 
-        {loading ? <p className="mt-6 text-muted">Calculating quantities…</p> : null}
+        {loading ? <p className="mt-6 text-muted">Calculating deduction preview…</p> : null}
 
         {plan && !notice ? (
           <div className="mt-4 space-y-3">
@@ -186,9 +202,35 @@ export function CookSheet({
                 const state = linesState[idx];
                 if (!state) return null;
                 const isExact = line.tracking_mode === "exact";
-                const remainingInfo = isExact
-                  ? calculateRemaining(line.available_quantity, line.available_unit, state.usage_quantity, state.usage_unit)
-                  : null;
+                const remainingInfo =
+                  isExact && state.usage_quantity.trim()
+                    ? calculateRemaining(
+                        line.available_quantity,
+                        line.available_unit,
+                        state.usage_quantity,
+                        state.usage_unit,
+                      )
+                    : null;
+
+                const currentLabel =
+                  line.current_stock ||
+                  (line.available_quantity
+                    ? `${line.available_quantity} ${line.available_unit || ""}`.trim()
+                    : line.stock_status
+                      ? line.stock_status.charAt(0).toUpperCase() + line.stock_status.slice(1)
+                      : "Unknown");
+
+                const projectedLabel = remainingInfo
+                  ? remainingInfo.isOut
+                    ? `0 ${remainingInfo.unit} · Out`
+                    : `${remainingInfo.remaining} ${remainingInfo.unit}`
+                  : state.approximate_status !== "unchanged"
+                    ? state.approximate_status === "out"
+                      ? "Used up (Out)"
+                      : state.approximate_status === "low"
+                        ? "Running low"
+                        : "Still enough"
+                    : line.projected_stock || currentLabel;
 
                 return (
                   <li
@@ -197,36 +239,53 @@ export function CookSheet({
                       state.skip ? "bg-[#f6f1e8] opacity-60 ring-black/5" : "bg-card ring-black/5"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
-                        <span className="font-semibold text-base">{line.ingredient}</span>
-                        <div className="text-xs text-muted">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-base font-semibold">{line.ingredient}</span>
+                          {line.unit_mismatch ? (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                              Unit mismatch
+                            </span>
+                          ) : null}
+                          {line.unknown_quantity ? (
+                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
+                              Unknown quantity
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <div className="mt-1 text-xs text-muted">
                           {line.pantry_item_id ? (
                             <span>
-                              Available:{" "}
-                              <strong className="text-ink font-semibold">
-                                {line.available_quantity
-                                  ? `${line.available_quantity} ${line.available_unit || ""}`.trim()
-                                  : line.stock_status
-                                  ? line.stock_status.charAt(0).toUpperCase() + line.stock_status.slice(1)
-                                  : "Enough"}
-                              </strong>
+                              Stock:{" "}
+                              <strong className="font-semibold text-ink">{currentLabel}</strong>
+                              {!state.skip ? (
+                                <>
+                                  {" → "}
+                                  <strong className="font-semibold text-herb">{projectedLabel}</strong>
+                                </>
+                              ) : null}
                             </span>
                           ) : (
                             <span className="text-[#9a3412]">Not in pantry</span>
                           )}
                         </div>
+
+                        {line.unit_mismatch ? (
+                          <p className="mt-1 text-xs text-amber-900">{line.detail}</p>
+                        ) : null}
                       </div>
 
                       {line.pantry_item_id ? (
-                        <label className="flex items-center gap-1.5 text-xs font-semibold cursor-pointer">
+                        <label className="flex cursor-pointer items-center gap-1.5 text-xs font-semibold">
                           <input
                             type="checkbox"
                             checked={state.skip}
                             onChange={(e) => {
                               const checked = e.target.checked;
                               setLinesState((prev) =>
-                                prev.map((s, i) => (i === idx ? { ...s, skip: checked } : s))
+                                prev.map((s, i) => (i === idx ? { ...s, skip: checked } : s)),
                               );
                             }}
                             className="h-4 w-4 accent-herb"
@@ -237,19 +296,26 @@ export function CookSheet({
                     </div>
 
                     {!state.skip && line.pantry_item_id ? (
-                      <div className="mt-2 pt-2 border-t border-black/5">
+                      <div className="mt-2 border-t border-black/5 pt-2">
                         {isExact ? (
-                          <div className="space-y-1.5">
+                          <div className="space-y-2">
                             <div className="flex items-center gap-2">
-                              <span className="text-xs font-medium text-muted">Usage:</span>
+                              <span className="text-xs font-medium text-muted">
+                                {line.unit_mismatch ? `Enter amount used (${state.usage_unit}):` : "Usage:"}
+                              </span>
                               <input
                                 type="text"
                                 inputMode="decimal"
+                                placeholder={line.unit_mismatch ? "Optional" : "0"}
                                 value={state.usage_quantity}
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setLinesState((prev) =>
-                                    prev.map((s, i) => (i === idx ? { ...s, usage_quantity: val } : s))
+                                    prev.map((s, i) =>
+                                      i === idx
+                                        ? { ...s, usage_quantity: val, approximate_status: "unchanged" }
+                                        : s,
+                                    ),
                                   );
                                 }}
                                 className="h-9 w-24 rounded-xl bg-[#f6f1e8] px-2 text-sm font-medium outline-none ring-1 ring-transparent focus:ring-herb"
@@ -257,25 +323,41 @@ export function CookSheet({
                               <span className="text-xs font-semibold">{state.usage_unit}</span>
                             </div>
 
-                            {remainingInfo ? (
-                              <div className="flex items-center gap-1.5 text-xs">
-                                <span className="text-muted">Remaining:</span>
-                                {remainingInfo.isOut ? (
-                                  <span className="font-semibold text-[#9a3412]">
-                                    0 {remainingInfo.unit} · Will be marked Out
-                                  </span>
-                                ) : (
-                                  <span className="font-semibold text-herb">
-                                    {remainingInfo.remaining} {remainingInfo.unit}
-                                  </span>
-                                )}
+                            {line.unit_mismatch && !state.usage_quantity.trim() ? (
+                              <div className="flex flex-wrap gap-1.5">
+                                {(
+                                  [
+                                    ["unchanged", "Leave unchanged"],
+                                    ["low", "Mark running low"],
+                                    ["out", "Mark used up"],
+                                  ] as const
+                                ).map(([val, label]) => (
+                                  <button
+                                    key={val}
+                                    type="button"
+                                    onClick={() => {
+                                      setLinesState((prev) =>
+                                        prev.map((s, i) =>
+                                          i === idx ? { ...s, approximate_status: val } : s,
+                                        ),
+                                      );
+                                    }}
+                                    className={`h-8 rounded-full px-2.5 text-xs font-semibold ${
+                                      state.approximate_status === val
+                                        ? "bg-herb text-white"
+                                        : "bg-[#efeae2] text-ink"
+                                    }`}
+                                  >
+                                    {label}
+                                  </button>
+                                ))}
                               </div>
                             ) : null}
                           </div>
                         ) : (
                           <div>
-                            <span className="text-xs font-medium text-muted block mb-1.5">
-                              Status after cooking:
+                            <span className="mb-1.5 block text-xs font-medium text-muted">
+                              Confirm status after cooking:
                             </span>
                             <div className="flex flex-wrap gap-1.5">
                               {(
@@ -292,8 +374,8 @@ export function CookSheet({
                                   onClick={() => {
                                     setLinesState((prev) =>
                                       prev.map((s, i) =>
-                                        i === idx ? { ...s, approximate_status: val } : s
-                                      )
+                                        i === idx ? { ...s, approximate_status: val } : s,
+                                      ),
                                     );
                                   }}
                                   className={`h-8 rounded-full px-2.5 text-xs font-semibold ${

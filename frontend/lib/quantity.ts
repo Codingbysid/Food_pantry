@@ -3,6 +3,41 @@ import type { StockStatus, TrackingMode } from "./pantry";
 export const UNITS = ["g", "kg", "ml", "L", "count"] as const;
 export type Unit = (typeof UNITS)[number];
 
+const UNIT_ALIASES: Record<string, Unit> = {
+  g: "g",
+  gram: "g",
+  grams: "g",
+  kg: "kg",
+  kilogram: "kg",
+  kilograms: "kg",
+  ml: "ml",
+  milliliter: "ml",
+  millilitre: "ml",
+  milliliters: "ml",
+  millilitres: "ml",
+  l: "L",
+  liter: "L",
+  litre: "L",
+  liters: "L",
+  litres: "L",
+  count: "count",
+  egg: "count",
+  eggs: "count",
+  clove: "count",
+  cloves: "count",
+};
+
+export function parseLabelFields(label?: string | null): { quantity: string; unit: Unit } | null {
+  const raw = (label || "").trim();
+  if (!raw || ["enough", "low", "out", "unknown"].includes(raw.toLowerCase())) return null;
+  const match = raw.match(/^(\d+(?:\.\d+)?)\s*([A-Za-z]+)?$/);
+  if (!match) return null;
+  const unitToken = (match[2] || "count").toLowerCase();
+  const unit = UNIT_ALIASES[unitToken];
+  if (!unit) return null;
+  return { quantity: match[1], unit };
+}
+
 export function formatStockDisplay(item: {
   name?: string;
   tracking_mode?: TrackingMode;

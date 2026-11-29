@@ -158,6 +158,78 @@ class ShoppingMoveTests(unittest.TestCase):
         not_found_res = self.client.delete(f"/api/shopping-list/{item_id}")
         self.assertEqual(not_found_res.status_code, 404)
 
+    def test_shopping_round_trip_milk_1l_merges_into_fridge_and_persists(self):
+        # Start with 500 ml of Milk already in the fridge.
+        self.store.tables["shopping_list"] = []
+        self.store.tables["pantry_items"] = [
+            {
+                "id": "pantry-milk-1",
+                "name": "Milk",
+                "tracking_mode": "exact",
+                "quantity": "500",
+                "unit": "ml",
+                "stock_status": "low",
+                "quantity_label": "500 ml",
+                "storage": "fridge",
+                "brand_variant": None,
+                "expiry_date": None,
+                "use_soon": True,
+            }
+        ]
+
+        # 1. Create shopping item "milk 1 L" with storage="fridge"
+        created_res = self.client.post(
+            "/api/shopping-list",
+            json={"name": "milk 1 L", "storage": "fridge"},
+        )
+        self.assertEqual(created_res.status_code, 200)
+        created = created_res.json()
+        self.assertEqual(created["name"], "milk")
+        self.assertEqual(created["quantity"], "1")
+        self.assertEqual(created["unit"], "L")
+        self.assertEqual(created["purchase_quantity"], "1")
+        self.assertEqual(created["purchase_unit"], "L")
+        self.assertEqual(created["storage"], "fridge")
+        self.assertEqual(created["tracking_mode"], "exact")
+
+        # 2. Confirm purchase transfer to pantry (and verify idempotent replay)
+        transfer_payload = {
+            "idempotency_key": "purchase-roundtrip-milk-1",
+            "lines": [
+                {
+                    "shopping_item_id": created["id"],
+                    "name": created["name"],
+                    "tracking_mode": "exact",
+                    "quantity": created["quantity"],
+                    "unit": created["unit"],
+                    "storage": created["storage"],
+                    "brand_variant": None,
+                }
+            ],
+        }
+        transfer_res = self.client.post("/api/shopping-list/transfer", json=transfer_payload)
+        self.assertEqual(transfer_res.status_code, 200)
+        transfer_body = transfer_res.json()
+        self.assertEqual(transfer_body["status"], "applied")
+        self.assertEqual(transfer_body["updated_count"], 1)
+        self.assertEqual(transfer_body["inserted_count"], 0)
+
+        # Replay with same idempotency_key must not add stock a second time.
+        replay_res = self.client.post("/api/shopping-list/transfer", json=transfer_payload)
+        self.assertEqual(replay_res.status_code, 200)
+        self.assertEqual(replay_res.json()["status"], "already_applied")
+
+        # 3. Re-fetch pantry (simulating page reload) and assert merged 1.5 L in fridge.
+        pantry_res = self.client.get("/api/pantry", params={"storage": "fridge"})
+        self.assertEqual(pantry_res.status_code, 200)
+        fridge_items = pantry_res.json()
+        self.assertEqual(len(fridge_items), 1)
+        self.assertEqual(fridge_items[0]["name"], "Milk")
+        self.assertEqual(fridge_items[0]["quantity"], "1.5")
+        self.assertEqual(fridge_items[0]["unit"], "L")
+        self.assertEqual(fridge_items[0]["storage"], "fridge")
+        self.assertEqual(self.client.get("/api/shopping-list").json(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

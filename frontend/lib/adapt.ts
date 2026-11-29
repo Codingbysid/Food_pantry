@@ -48,6 +48,38 @@ export type ChatMessage = {
   content: string;
 };
 
+export type ChatMode = "pantry_cook" | "adapt_saved";
+
+export type SuggestionSourceType = "ai_suggestion" | "saved_recipe";
+
+export type PantryDishSuggestion = {
+  title: string;
+  prep_time_minutes: number | null;
+  servings: number;
+  summary: string;
+  matched_pantry_items: string[];
+  use_soon_used: string[];
+  optional_swaps_or_missing: string[];
+  ingredients: Ingredient[];
+  steps: RecipeStep[];
+  tags: string[];
+  allergy_warnings: string[];
+  source_type: SuggestionSourceType;
+  recipe_id?: string | null;
+};
+
+export type UnifiedChatResponse = {
+  mode: ChatMode;
+  source_type: SuggestionSourceType;
+  recipe_id?: string | null;
+  recipe_title?: string | null;
+  assistant_reply: string;
+  clarifying_question: string | null;
+  suggestions: PantryDishSuggestion[];
+  adaptation: (AdaptationDiff & { source_type?: SuggestionSourceType }) | null;
+  pantry_count: number;
+};
+
 export type Recommendation = {
   recipe_id: string;
   title: string;

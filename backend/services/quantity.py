@@ -291,7 +291,15 @@ def assess_stock(required: Optional[tuple[str, str]], batches: list[dict]) -> di
         or (_exact_base(row) is not None and _exact_base(row)[0] > 0)
     ]
     if not present:
-        return {"state": "missing", "detail": "No stock.", "batch": None, "available": None, "shortfall": None}
+        return {
+            "state": "missing",
+            "detail": "No stock.",
+            "batch": None,
+            "available": None,
+            "shortfall": None,
+            "unit_mismatch": False,
+            "unknown_quantity": False,
+        }
 
     groups: dict[tuple, list] = {}
     approximate = []
@@ -308,16 +316,45 @@ def assess_stock(required: Optional[tuple[str, str]], batches: list[dict]) -> di
         )
         groups.setdefault(key, []).append(row)
 
+    def _largest_exact_summary() -> tuple[dict, dict]:
+        top_group = max(groups.values(), key=lambda g: sum((_exact_base(r)[0] for r in g), Decimal(0)))
+        top_total = sum((_exact_base(r)[0] for r in top_group), Decimal(0))
+        top_family = _exact_base(top_group[0])[1]
+        amt, u = from_base(top_total, top_family)
+        top_row = max(top_group, key=lambda r: _exact_base(r)[0])
+        return top_row, {"quantity": format_decimal(amt), "unit": u}
+
     if required is None:
-        if groups or approximate:
+        if groups:
+            top_row, avail_summary = _largest_exact_summary()
             return {
                 "state": "check",
                 "detail": "Check amount. The recipe or the pantry does not have a comparable quantity.",
-                "batch": (groups and groups[next(iter(groups))][0]) or (approximate[0] if approximate else batches[0]),
+                "batch": top_row,
+                "available": avail_summary,
+                "shortfall": None,
+                "unit_mismatch": False,
+                "unknown_quantity": False,
+            }
+        if approximate:
+            return {
+                "state": "check",
+                "detail": "Check amount. Pantry quantity is not tracked as an exact number.",
+                "batch": approximate[0],
                 "available": None,
                 "shortfall": None,
+                "unit_mismatch": False,
+                "unknown_quantity": True,
             }
-        return {"state": "missing", "detail": "No stock.", "batch": None, "available": None, "shortfall": None}
+        return {
+            "state": "missing",
+            "detail": "No stock.",
+            "batch": None,
+            "available": None,
+            "shortfall": None,
+            "unit_mismatch": False,
+            "unknown_quantity": False,
+        }
 
     required_base, family = to_base(required[0], required[1])
     best = None
@@ -329,12 +366,36 @@ def assess_stock(required: Optional[tuple[str, str]], batches: list[dict]) -> di
         if best is None or total > best[0]:
             best = (total, grouped)
     if best is None:
+        if groups:
+            top_row, avail_summary = _largest_exact_summary()
+            return {
+                "state": "unit_mismatch",
+                "detail": (
+                    f"Unit mismatch: pantry has {avail_summary['quantity']} {avail_summary['unit']}, "
+                    f"but recipe asks for {required[0]} {required[1]}. Confirm manually."
+                ),
+                "batch": top_row,
+                "available": avail_summary,
+                "shortfall": None,
+                "unit_mismatch": True,
+                "unknown_quantity": False,
+            }
+        target_approx = approximate[0] if approximate else batches[0]
+        raw_status = (target_approx.get("stock_status") or "").strip().lower()
+        raw_label = (target_approx.get("quantity_label") or "").strip().lower()
+        has_known_approx_band = raw_status in {"enough", "low"} or raw_label in {"enough", "low"}
         return {
-            "state": "check",
-            "detail": "Check amount. Pantry stock is approximate or uses a unit that was not converted.",
-            "batch": approximate[0] if approximate else batches[0],
+            "state": "check" if has_known_approx_band else "unknown_quantity",
+            "detail": (
+                "Check amount. Pantry stock is approximate or uses a unit that was not converted."
+                if has_known_approx_band
+                else "Unknown pantry quantity. Confirm whether this item is running low, used up, or unchanged."
+            ),
+            "batch": target_approx,
             "available": None,
             "shortfall": None,
+            "unit_mismatch": False,
+            "unknown_quantity": True,
         }
     total, grouped = best
     available_amount, available_unit = from_base(total, family)
@@ -348,6 +409,8 @@ def assess_stock(required: Optional[tuple[str, str]], batches: list[dict]) -> di
             "batch": primary,
             "available": available,
             "shortfall": None,
+            "unit_mismatch": False,
+            "unknown_quantity": False,
         }
     gap_amount, gap_unit = from_base(required_base - total, family)
     return {
@@ -356,7 +419,184 @@ def assess_stock(required: Optional[tuple[str, str]], batches: list[dict]) -> di
         "batch": primary,
         "available": available,
         "shortfall": {"quantity": format_decimal(gap_amount), "unit": gap_unit},
+        "unit_mismatch": False,
+        "unknown_quantity": False,
     }
+
+
+_COUNT_WORDS = {"count", "pc", "pcs", "piece", "pieces", "egg", "eggs", "clove", "cloves"}
+_UNCONVERTED_UNIT_WORDS = {
+    "oz",
+    "lb",
+    "lbs",
+    "cup",
+    "cups",
+    "tbsp",
+    "tsp",
+    "tablespoon",
+    "tablespoons",
+    "teaspoon",
+    "teaspoons",
+    "carton",
+    "cartons",
+    "pack",
+    "packs",
+    "packet",
+    "packets",
+    "can",
+    "cans",
+    "bottle",
+    "bottles",
+    "bunch",
+    "bunches",
+}
+
+
+def parse_item_input(
+    raw_name: str,
+    quantity=None,
+    unit: Optional[str] = None,
+    quantity_label: Optional[str] = None,
+    tracking_mode: Optional[str] = None,
+    stock_status: Optional[str] = None,
+) -> dict:
+    """Parse an item entry consistently across pantry, shopping, deficits, and transfers.
+
+    Extracts inline amounts from `raw_name` (e.g., 'milk 1 L', '1.5 L milk', '6 eggs')
+    whenever explicit numeric `quantity` was not separately supplied.
+    """
+    import re
+
+    cleaned_name = " ".join((raw_name or "").strip().split())
+    if not cleaned_name:
+        raise QuantityError("An item needs a name.")
+
+    qty_str = "" if quantity is None else str(quantity).strip()
+    unit_str = (unit or "").strip()
+    label_str = (quantity_label or "").strip()
+
+    has_explicit_qty = bool(qty_str)
+    has_meaningful_label = bool(label_str) and label_str.lower() not in {"enough"}
+
+    # Extract embedded quantity/unit from name when no explicit amount was passed.
+    if not has_explicit_qty and not has_meaningful_label and tracking_mode != "exact":
+        # 1. Suffix: "milk 1 L", "pasta 500g", "milk 2 cartons", "lemons 3"
+        suffix = re.match(
+            r"^(?P<name>[A-Za-z][A-Za-z0-9\s,'()/-]*?)\s+(?P<amt>\d+(?:\.\d+)?)\s*(?P<u_tok>[A-Za-z]+)?$",
+            cleaned_name,
+        )
+        if suffix and len(suffix.group("name").strip()) >= 2:
+            cand_name = " ".join(suffix.group("name").strip().split())
+            amt_tok = suffix.group("amt")
+            u_tok = suffix.group("u_tok") or ""
+            canon = canonical_unit(u_tok) if u_tok else None
+            if canon or (u_tok.lower() in _COUNT_WORDS):
+                cleaned_name = cand_name
+                fields = stock_fields_from_input(
+                    {
+                        "tracking_mode": "exact",
+                        "quantity": amt_tok,
+                        "unit": canon or "count",
+                        "stock_status": stock_status,
+                    }
+                )
+                return {"name": cleaned_name, **fields}
+            if not u_tok:
+                cleaned_name = cand_name
+                fields = stock_fields_from_input(
+                    {
+                        "tracking_mode": "exact",
+                        "quantity": amt_tok,
+                        "unit": "count",
+                        "stock_status": stock_status,
+                    }
+                )
+                return {"name": cleaned_name, **fields}
+            if u_tok.lower() in _UNCONVERTED_UNIT_WORDS:
+                cleaned_name = cand_name
+                fields = interpret_label(f"{amt_tok} {u_tok}")
+                return {"name": cleaned_name, **fields}
+
+        # 2. Prefix: "1 L milk", "500g rice", "6 eggs", "2 cartons milk"
+        prefix = re.match(
+            r"^(?P<amt>\d+(?:\.\d+)?)\s*(?P<u_tok>[A-Za-z]+)?\s+(?P<name>[A-Za-z].*)$",
+            cleaned_name,
+        )
+        if prefix:
+            amt_tok = prefix.group("amt")
+            u_tok = prefix.group("u_tok") or ""
+            rest_name = " ".join(prefix.group("name").strip().split())
+            canon = canonical_unit(u_tok) if u_tok else None
+            if u_tok and (canon or u_tok.lower() in _COUNT_WORDS) and len(rest_name) >= 2:
+                # Special case: "6 eggs" where regex put "eggs" in u_tok only if rest_name existed;
+                # here rest_name exists (e.g. "1 L milk" -> u_tok="L", rest_name="milk").
+                cleaned_name = rest_name
+                fields = stock_fields_from_input(
+                    {
+                        "tracking_mode": "exact",
+                        "quantity": amt_tok,
+                        "unit": canon or "count",
+                        "stock_status": stock_status,
+                    }
+                )
+                return {"name": cleaned_name, **fields}
+            if u_tok and u_tok.lower() in _UNCONVERTED_UNIT_WORDS and len(rest_name) >= 2:
+                cleaned_name = rest_name
+                fields = interpret_label(f"{amt_tok} {u_tok}")
+                return {"name": cleaned_name, **fields}
+            if not u_tok and len(rest_name) >= 2:
+                # e.g. "6 eggs" -> u_tok is None, rest_name is "eggs"
+                cleaned_name = rest_name
+                fields = stock_fields_from_input(
+                    {
+                        "tracking_mode": "exact",
+                        "quantity": amt_tok,
+                        "unit": "count",
+                        "stock_status": stock_status,
+                    }
+                )
+                return {"name": cleaned_name, **fields}
+            # Also handle "6 organic eggs" when u_tok="organic" (not a unit) -> count!
+            if u_tok and not canon and u_tok.lower() not in _UNCONVERTED_UNIT_WORDS:
+                combined_noun = f"{u_tok} {rest_name}".strip()
+                if len(combined_noun) >= 2:
+                    cleaned_name = combined_noun
+                    fields = stock_fields_from_input(
+                        {
+                            "tracking_mode": "exact",
+                            "quantity": amt_tok,
+                            "unit": "count",
+                            "stock_status": stock_status,
+                        }
+                    )
+                    return {"name": cleaned_name, **fields}
+
+    # Explicit quantity provided without separate unit, e.g. quantity="1 L" or quantity="3"
+    if has_explicit_qty and not unit_str:
+        interp = interpret_label(qty_str)
+        if interp["tracking_mode"] == "exact":
+            return {"name": cleaned_name, **interp}
+        if tracking_mode != "exact" and _number_token(qty_str) is not None:
+            fields = stock_fields_from_input(
+                {
+                    "tracking_mode": "exact",
+                    "quantity": qty_str,
+                    "unit": "count",
+                    "stock_status": stock_status,
+                }
+            )
+            return {"name": cleaned_name, **fields}
+
+    fields = stock_fields_from_input(
+        {
+            "tracking_mode": tracking_mode,
+            "quantity": qty_str or None,
+            "unit": unit_str or None,
+            "quantity_label": label_str or None,
+            "stock_status": stock_status,
+        }
+    )
+    return {"name": cleaned_name, **fields}
 
 
 def stock_fields_from_input(data: dict) -> dict:

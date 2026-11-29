@@ -105,7 +105,8 @@ class CookLine(BaseModel):
 
 
 class CookConfirmRequest(BaseModel):
-    idempotency_key: str
+    idempotency_key: Optional[str] = None
+    cook_event_id: Optional[str] = None
     lines: list[CookLine] = Field(default_factory=list)
 
 

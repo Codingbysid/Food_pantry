@@ -1,6 +1,6 @@
 fastapi
 uvicorn[standard]
-yt-dlp
+yt-dlp==2026.11.23
 google-genai
 supabase
 pydantic

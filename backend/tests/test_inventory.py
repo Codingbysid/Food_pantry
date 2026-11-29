@@ -1,6 +1,11 @@
+import os
 import unittest
 from decimal import Decimal
+from unittest.mock import patch
 
+from fastapi.testclient import TestClient
+
+import main
 from services.inventory import (
     add_stock,
     confirm_cook,
@@ -236,6 +241,169 @@ class InventoryServiceTests(unittest.TestCase):
         # User A can add stock
         updated = add_stock(item_user_a, 250, "g", user_id="user-a")
         self.assertEqual(updated["quantity"], "500")
+
+    def test_preview_flags_unit_mismatch_and_unknown_quantity(self):
+        pantry = [
+            {
+                "id": "p-yogurt",
+                "user_id": "u-cook-1",
+                "name": "Greek yogurt",
+                "tracking_mode": "exact",
+                "quantity": "400",
+                "unit": "g",
+                "stock_status": "enough",
+            },
+            {
+                "id": "p-spinach",
+                "user_id": "u-cook-1",
+                "name": "spinach",
+                "tracking_mode": "approximate",
+                "quantity": None,
+                "unit": None,
+                "stock_status": "unknown",
+            },
+        ]
+        ingredients = [
+            {"name": "Greek yogurt", "quantity": "200", "unit": "ml", "role": "core"},
+            {"name": "spinach", "quantity": "150", "unit": "g", "role": "core"},
+        ]
+        plan = plan_meal(ingredients, pantry, recipe_servings=2, chosen_servings=2, user_id="u-cook-1")
+        self.assertFalse(plan["ready"])
+
+        yogurt_line = next(l for l in plan["lines"] if l["ingredient"] == "Greek yogurt")
+        self.assertEqual(yogurt_line["state"], "unit_mismatch")
+        self.assertTrue(yogurt_line["unit_mismatch"])
+        self.assertIn("unit_mismatch", yogurt_line["warnings"])
+        self.assertEqual(yogurt_line["current_stock"], "400 g")
+
+        spinach_line = next(l for l in plan["lines"] if l["ingredient"] == "spinach")
+        self.assertEqual(spinach_line["state"], "unknown_quantity")
+        self.assertTrue(spinach_line["unknown_quantity"])
+        self.assertIn("unknown_quantity", spinach_line["warnings"])
+
+    def test_cook_event_id_idempotency_and_snapshot_undo_route(self):
+        class _Res:
+            def __init__(self, data):
+                self.data = data
+
+        class _Query:
+            def __init__(self, tables, name):
+                self.tables = tables
+                self.name = name
+                self.mode = "select"
+                self.payload = None
+                self.filters = []
+
+            def select(self, *_a, **_k):
+                return self
+
+            def insert(self, payload):
+                self.mode = "insert"
+                self.payload = payload
+                return self
+
+            def update(self, payload):
+                self.mode = "update"
+                self.payload = payload
+                return self
+
+            def eq(self, col, val):
+                self.filters.append((col, val))
+                return self
+
+            def execute(self):
+                rows = self.tables.setdefault(self.name, [])
+                if self.mode == "insert":
+                    items = self.payload if isinstance(self.payload, list) else [self.payload]
+                    for item in items:
+                        rows.append(dict(item))
+                    return _Res(items)
+                matched = [r for r in rows if all(str(r.get(c)) == str(v) for c, v in self.filters)]
+                if self.mode == "update":
+                    for r in matched:
+                        r.update(self.payload)
+                return _Res(matched)
+
+        class _FakeDB:
+            def __init__(self):
+                self.tables = {
+                    "pantry_items": [
+                        {
+                            "id": "p-chicken",
+                            "user_id": "u-cook-1",
+                            "name": "chicken breast",
+                            "tracking_mode": "exact",
+                            "quantity": "500",
+                            "unit": "g",
+                            "stock_status": "enough",
+                            "quantity_label": "500 g",
+                        },
+                        {
+                            "id": "p-herbs",
+                            "user_id": "u-cook-1",
+                            "name": "cilantro",
+                            "tracking_mode": "approximate",
+                            "quantity": None,
+                            "unit": None,
+                            "stock_status": "unknown",
+                            "quantity_label": None,
+                        },
+                    ],
+                    "inventory_events": [],
+                }
+
+            def table(self, name):
+                return _Query(self.tables, name)
+
+            def rpc(self, *_a, **_k):
+                raise RuntimeError("Force Python inventory service")
+
+        fake_db = _FakeDB()
+        client = TestClient(main.app)
+        cook_event_id = "9b2a10c4-4f6a-4f3b-8a21-111122223333"
+        payload = {
+            "cook_event_id": cook_event_id,
+            "lines": [
+                {
+                    "pantry_item_id": "p-chicken",
+                    "usage_quantity": "300",
+                    "usage_unit": "g",
+                    "expected_quantity": "500",
+                },
+                {
+                    "pantry_item_id": "p-herbs",
+                    "approximate_status": "low",
+                },
+            ],
+        }
+
+        with (
+            patch.dict(os.environ, {"ENV": "test"}),
+            patch.object(main, "get_supabase", return_value=fake_db),
+        ):
+            # 1. First commit deducts 300 g -> 200 g and sets cilantro -> low
+            r1 = client.post("/api/pantry/cook/confirm", headers={"X-User-Id": "u-cook-1"}, json=payload)
+            self.assertEqual(r1.status_code, 200, r1.text)
+            self.assertEqual(r1.json()["status"], "applied")
+            self.assertEqual(fake_db.tables["pantry_items"][0]["quantity"], "200")
+            self.assertEqual(fake_db.tables["pantry_items"][1]["stock_status"], "low")
+
+            # 2. Duplicate cook_event_id commits at most once (stays 200 g)
+            r2 = client.post("/api/pantry/cook/confirm", headers={"X-User-Id": "u-cook-1"}, json=payload)
+            self.assertEqual(r2.status_code, 200, r2.text)
+            self.assertEqual(r2.json()["status"], "already_applied")
+            self.assertEqual(fake_db.tables["pantry_items"][0]["quantity"], "200")
+
+            # 3. Undo via /api/inventory/cook-events/{cook_event_id}/undo restores exact prior snapshot
+            r_undo = client.post(
+                f"/api/inventory/cook-events/{cook_event_id}/undo",
+                headers={"X-User-Id": "u-cook-1"},
+            )
+            self.assertEqual(r_undo.status_code, 200, r_undo.text)
+            self.assertEqual(r_undo.json()["status"], "applied")
+            self.assertEqual(fake_db.tables["pantry_items"][0]["quantity"], "500")
+            self.assertEqual(fake_db.tables["pantry_items"][0]["unit"], "g")
+            self.assertEqual(fake_db.tables["pantry_items"][1]["stock_status"], "unknown")
 
 
 if __name__ == "__main__":
