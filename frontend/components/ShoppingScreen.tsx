@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { listShopping, transferShoppingToPantry, updateShoppingItem } from "@/lib/api";
+import { addShoppingItem, deleteShoppingItem, listShopping, transferShoppingToPantry, updateShoppingItem } from "@/lib/api";
 import type { ShoppingItem, StoragePlace } from "@/lib/pantry";
 import { STORAGE_OPTIONS } from "@/lib/pantry";
 import { UNITS } from "@/lib/quantity";
@@ -16,6 +16,8 @@ export function ShoppingScreen() {
   const [storage, setStorage] = useState<StoragePlace>("fridge");
   const [movedTo, setMovedTo] = useState<StoragePlace | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [newItemName, setNewItemName] = useState("");
+  const [adding, setAdding] = useState(false);
   const [transferLines, setTransferLines] = useState<
     {
       shopping_item_id: string;
@@ -52,6 +54,33 @@ export function ShoppingScreen() {
       cancelled = true;
     };
   }, []);
+
+  async function addItem(e: React.FormEvent) {
+    e.preventDefault();
+    const name = newItemName.trim();
+    if (!name) return;
+    setAdding(true);
+    setError("");
+    try {
+      const created = await addShoppingItem(name);
+      setItems((curr) => [...(curr ?? []), created]);
+      setNewItemName("");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add item.");
+    } finally {
+      setAdding(false);
+    }
+  }
+
+  async function removeItem(itemId: string) {
+    setItems((curr) => curr?.filter((item) => item.id !== itemId) ?? curr);
+    try {
+      await deleteShoppingItem(itemId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete item.");
+      await refresh().catch(() => undefined);
+    }
+  }
 
   async function toggle(item: ShoppingItem) {
     const next = !item.checked;
@@ -118,10 +147,27 @@ export function ShoppingScreen() {
 
   return (
     <Shell>
-      <header className="mb-5">
+      <header className="mb-4">
         <h1 className="font-serif text-4xl tracking-tight">Shopping</h1>
         <p className="mt-2 text-muted">Check items off as you buy them, then move them into the pantry.</p>
       </header>
+
+      <form onSubmit={addItem} className="mb-4 flex gap-2">
+        <input
+          value={newItemName}
+          onChange={(e) => setNewItemName(e.target.value)}
+          placeholder="Add an item to buy (e.g. olive oil)"
+          aria-label="Add shopping item"
+          className="h-12 min-w-0 flex-1 rounded-2xl bg-card px-4 ring-1 ring-black/10 focus:ring-herb outline-none text-base"
+        />
+        <button
+          type="submit"
+          disabled={adding || !newItemName.trim()}
+          className="h-12 rounded-2xl bg-herb px-5 text-sm font-semibold text-white disabled:opacity-50"
+        >
+          {adding ? "Adding…" : "Add"}
+        </button>
+      </form>
 
       {error ? (
         <p role="alert" className="mb-4 rounded-2xl bg-card px-4 py-3 text-sm text-[#9a3412] ring-1 ring-black/5">
@@ -144,20 +190,20 @@ export function ShoppingScreen() {
       {items && items.length === 0 && !error ? (
         <div className="rounded-3xl border border-dashed border-[#d9d0c3] px-5 py-10 text-center">
           <p className="font-serif text-3xl">Nothing to buy</p>
-          <p className="mt-2 text-muted">Add a list from the Pantry tab and choose “Plan to buy”.</p>
+          <p className="mt-2 text-muted">Add an item above, or plan missing items from a recipe.</p>
         </div>
       ) : null}
 
       {items && items.length > 0 ? (
         <ul className="space-y-2">
           {items.map((item) => (
-            <li key={item.id}>
-              <label className="flex min-h-14 items-center gap-3 rounded-2xl bg-card px-4 py-3 ring-1 ring-black/5">
+            <li key={item.id} className="flex items-center gap-2 rounded-2xl bg-card px-4 py-3 ring-1 ring-black/5">
+              <label className="flex flex-1 min-w-0 items-center gap-3 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={item.checked}
                   onChange={() => toggle(item)}
-                  className="h-5 w-5 accent-[#0f6e56]"
+                  className="h-5 w-5 shrink-0 accent-[#0f6e56]"
                 />
                 <div className="flex-1 min-w-0">
                   <span className={item.checked ? "text-muted line-through text-lg" : "text-lg font-medium"}>
@@ -179,6 +225,15 @@ export function ShoppingScreen() {
                   ) : null}
                 </div>
               </label>
+              <button
+                type="button"
+                onClick={() => removeItem(item.id)}
+                aria-label={`Remove ${item.name}`}
+                className="h-8 w-8 shrink-0 rounded-full flex items-center justify-center text-sm font-semibold text-[#9a3412] hover:bg-black/5 transition-colors"
+                title="Remove from shopping list"
+              >
+                ✕
+              </button>
             </li>
           ))}
         </ul>

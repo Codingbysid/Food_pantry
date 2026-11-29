@@ -100,6 +100,10 @@ export function updateRecipe(id: string, recipe: RecipeDraft) {
   });
 }
 
+export function deleteRecipe(id: string) {
+  return request<{ deleted: string }>(`/api/recipes/${id}`, { method: "DELETE" });
+}
+
 export function parseGroceries(text: string, image?: File | null) {
   const form = new FormData();
   form.set("text_input", text);
@@ -156,6 +160,30 @@ export function updateShoppingItem(id: string, changes: { checked?: boolean }) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(changes),
   });
+}
+
+export function addShoppingItem(
+  name: string,
+  quantity?: string | number | null,
+  unit?: string | null,
+  storage?: StoragePlace | null,
+  brandVariant?: string | null,
+) {
+  return request<ShoppingItem>("/api/shopping-list", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      name,
+      quantity,
+      unit,
+      storage,
+      brand_variant: brandVariant,
+    }),
+  });
+}
+
+export function deleteShoppingItem(id: string) {
+  return request<{ deleted: string }>(`/api/shopping-list/${id}`, { method: "DELETE" });
 }
 
 export function moveCheckedToPantry(itemIds: string[], storage: StoragePlace) {

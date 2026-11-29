@@ -138,6 +138,26 @@ class ShoppingMoveTests(unittest.TestCase):
         self.assertEqual(response.status_code, 422)
         self.assertEqual(len(self.store.tables["shopping_list"]), 2)
 
+    def test_create_and_delete_shopping_item(self):
+        create_res = self.client.post(
+            "/api/shopping-list",
+            json={"name": "apples", "quantity": "1", "unit": "kg"},
+        )
+        self.assertEqual(create_res.status_code, 200)
+        created = create_res.json()
+        self.assertEqual(created["name"], "apples")
+        self.assertEqual(created["quantity"], "1")
+        self.assertEqual(created["unit"], "kg")
+        self.assertEqual(created["tracking_mode"], "exact")
+
+        item_id = created["id"]
+        del_res = self.client.delete(f"/api/shopping-list/{item_id}")
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(del_res.json(), {"deleted": item_id})
+
+        not_found_res = self.client.delete(f"/api/shopping-list/{item_id}")
+        self.assertEqual(not_found_res.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

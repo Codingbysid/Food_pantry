@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { getRecipe, listAdaptations } from "@/lib/api";
+import { deleteRecipe, getRecipe, listAdaptations } from "@/lib/api";
 import type { SavedAdaptation } from "@/lib/adapt";
 import type { Ingredient, RecipeStep, SavedRecipe } from "@/lib/types";
 import { AdaptDrawer } from "./AdaptDrawer";
@@ -21,6 +22,7 @@ export function RecipeDetail({
   startAdapt?: boolean;
   initialRequest?: string;
 }) {
+  const router = useRouter();
   const [recipe, setRecipe] = useState<SavedRecipe | null>(null);
   const [adaptations, setAdaptations] = useState<SavedAdaptation[]>([]);
   const [selected, setSelected] = useState("original");
@@ -29,6 +31,19 @@ export function RecipeDetail({
   const [adaptOpen, setAdaptOpen] = useState(startAdapt);
   const [cooking, setCooking] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  async function handleDelete() {
+    if (!recipe) return;
+    setDeleting(true);
+    try {
+      await deleteRecipe(recipe.id);
+      router.push("/");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete recipe.");
+      setDeleting(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -107,6 +122,7 @@ export function RecipeDetail({
                 sourceUrl={recipe.source_url}
                 rawCaption={recipe.raw_caption}
                 onCancel={() => setIsEditing(false)}
+                onDelete={handleDelete}
                 onSaved={(updated) => {
                   setRecipe(updated);
                   setIsEditing(false);
@@ -116,6 +132,8 @@ export function RecipeDetail({
               <RecipeReader
                 recipe={recipe}
                 onEdit={() => setIsEditing(true)}
+                onDelete={handleDelete}
+                deleting={deleting}
               />
             )}
 

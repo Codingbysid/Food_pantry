@@ -7,27 +7,34 @@ import type { SavedRecipe } from "@/lib/types";
 interface RecipeReaderProps {
   recipe: SavedRecipe;
   onEdit: () => void;
+  onDelete?: () => void;
+  deleting?: boolean;
 }
 
-export function RecipeReader({ recipe, onEdit }: RecipeReaderProps) {
+export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: RecipeReaderProps) {
   const [showCaption, setShowCaption] = useState(false);
+
+  const missingFields = recipe.missing_fields ?? [];
+  const tags = recipe.tags ?? [];
+  const ingredients = recipe.ingredients ?? [];
+  const steps = recipe.steps ?? [];
 
   return (
     <article className="flex flex-col gap-5">
-      {recipe.extraction_status === "needs_review" && recipe.missing_fields.length > 0 ? (
+      {recipe.extraction_status === "needs_review" && missingFields.length > 0 ? (
         <div className="rounded-3xl bg-banner px-4 py-4 text-banner-ink ring-1 ring-[#e4c56a]">
           <p className="font-semibold">
-            {recipe.missing_fields.every((field) => field.toLowerCase().startsWith("estimated"))
+            {missingFields.every((field) => field.toLowerCase().startsWith("estimated"))
               ? "A few amounts were estimated"
               : "This recipe has missing details"}
           </p>
           <p className="mt-1 text-sm">
-            {recipe.missing_fields.every((field) => field.toLowerCase().startsWith("estimated"))
+            {missingFields.every((field) => field.toLowerCase().startsWith("estimated"))
               ? "The creator didn’t state these quantities, so standard kitchen estimates are shown."
               : "Some details could not be extracted from the Reel."}
           </p>
           <ul className="mt-2 list-inside list-disc text-sm space-y-0.5">
-            {recipe.missing_fields.map((field, idx) => (
+            {missingFields.map((field, idx) => (
               <li key={idx}>{field}</li>
             ))}
           </ul>
@@ -38,9 +45,9 @@ export function RecipeReader({ recipe, onEdit }: RecipeReaderProps) {
       <section className="rounded-3xl bg-card p-5 ring-1 ring-black/5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex-1 min-w-0">
-            {recipe.tags && recipe.tags.length > 0 ? (
+            {tags.length > 0 ? (
               <div className="mb-2 flex flex-wrap gap-1.5">
-                {recipe.tags.map((tag) => (
+                {tags.map((tag) => (
                   <span
                     key={tag}
                     className="inline-block rounded-full bg-[#efeae2] px-2.5 py-0.5 text-xs font-semibold text-[#5c564c]"
@@ -54,14 +61,31 @@ export function RecipeReader({ recipe, onEdit }: RecipeReaderProps) {
               {recipe.title}
             </h1>
           </div>
-          <button
-            type="button"
-            onClick={onEdit}
-            className="shrink-0 flex items-center gap-1.5 rounded-full bg-[#f6f1e8] px-3.5 py-2 text-sm font-semibold text-ink ring-1 ring-black/10 hover:bg-[#eae3d5] transition-colors"
-            title="Edit recipe details, ingredients, or steps"
-          >
-            <span>Edit</span>
-          </button>
+          <div className="shrink-0 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onEdit}
+              className="flex items-center gap-1.5 rounded-full bg-[#f6f1e8] px-3.5 py-2 text-sm font-semibold text-ink ring-1 ring-black/10 hover:bg-[#eae3d5] transition-colors"
+              title="Edit recipe details, ingredients, or steps"
+            >
+              <span>Edit</span>
+            </button>
+            {onDelete ? (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`Delete "${recipe.title}"? This cannot be undone.`)) {
+                    onDelete();
+                  }
+                }}
+                disabled={deleting}
+                className="flex items-center rounded-full bg-[#f6f1e8] px-3 py-2 text-sm font-semibold text-[#9a3412] ring-1 ring-black/10 hover:bg-[#fee2e2] transition-colors disabled:opacity-50"
+                title="Delete this recipe"
+              >
+                <span>{deleting ? "Deleting…" : "Delete"}</span>
+              </button>
+            ) : null}
+          </div>
         </div>
 
         {/* Metadata info */}
@@ -100,11 +124,11 @@ export function RecipeReader({ recipe, onEdit }: RecipeReaderProps) {
         <div className="flex items-baseline justify-between mb-3">
           <h2 className="font-serif text-2xl text-ink">Ingredients</h2>
           <span className="text-xs text-muted font-medium">
-            {recipe.ingredients.length} items
+            {ingredients.length} items
           </span>
         </div>
         <ul className="divide-y divide-black/5">
-          {recipe.ingredients.map((item, index) => {
+          {ingredients.map((item, index) => {
             const roleMeta = ROLE_META[item.role] || ROLE_META.flexible;
             return (
               <li
@@ -133,7 +157,7 @@ export function RecipeReader({ recipe, onEdit }: RecipeReaderProps) {
       <section className="rounded-3xl bg-card p-5 ring-1 ring-black/5">
         <h2 className="font-serif text-2xl text-ink mb-4">Method</h2>
         <ol className="space-y-4">
-          {recipe.steps.map((step) => (
+          {steps.map((step) => (
             <li key={step.step_number} className="flex gap-3.5 items-start">
               <span className="shrink-0 flex h-7 w-7 items-center justify-center rounded-full bg-herb/10 text-herb font-serif text-base font-bold">
                 {step.step_number}

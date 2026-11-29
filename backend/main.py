@@ -43,6 +43,11 @@ app.add_middleware(
 )
 
 
+@app.get("/")
+def root():
+    return {"status": "ok", "app": "Pantry API"}
+
+
 def get_supabase():
     url = os.environ.get("SUPABASE_URL")
     key = os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_KEY")
@@ -163,6 +168,18 @@ def get_recipe(recipe_id: str):
     return rows[0]
 
 
+@app.delete("/api/recipes/{recipe_id}")
+def delete_recipe(recipe_id: str):
+    supabase = get_supabase()
+    _recipe_or_404(supabase, recipe_id)
+    try:
+        supabase.table("recipe_adaptations").delete().eq("parent_recipe_id", recipe_id).execute()
+    except Exception:
+        pass
+    result = supabase.table("recipes").delete().eq("id", recipe_id).execute()
+    return {"deleted": recipe_id}
+
+
 def _recipe_or_404(supabase, recipe_id: str) -> dict:
     rows = supabase.table("recipes").select("*").eq("id", recipe_id).limit(1).execute().data or []
     if not rows:
@@ -171,12 +188,14 @@ def _recipe_or_404(supabase, recipe_id: str) -> dict:
 
 
 @app.post("/api/recipes/{recipe_id}/adapt")
-def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest):
+def adapt_saved_recipe(recipe_id: str, body: AdaptRecipeRequest, x_user_id: Optional[str] = Header(default=None)):
     if not body.user_message.strip():
         raise HTTPException(status_code=422, detail="Tell the recipe what to change.")
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
     recipe = _recipe_or_404(supabase, recipe_id)
-    pantry = supabase.table("pantry_items").select("*").execute().data or []
+    all_pantry = supabase.table("pantry_items").select("*").execute().data or []
+    pantry = [row for row in all_pantry if visible_to(row, user_id)]
     profiles = supabase.table("user_profile").select("*").limit(1).execute().data or []
     profile = profiles[0] if profiles else {"dietary_rules": [], "allergies": [], "custom_categories": []}
     try:
@@ -238,10 +257,12 @@ def save_adaptation(recipe_id: str, body: SaveAdaptationRequest):
 
 
 @app.get("/api/recommendations/tonight")
-def tonight_recommendations(tag: Optional[str] = Query("All")):
+def tonight_recommendations(tag: Optional[str] = Query("All"), x_user_id: Optional[str] = Header(default=None)):
+    user_id = _request_user(x_user_id)
     supabase = get_supabase()
     recipes = supabase.table("recipes").select("*").order("created_at", desc=True).execute().data or []
-    pantry = supabase.table("pantry_items").select("*").execute().data or []
+    all_pantry = supabase.table("pantry_items").select("*").execute().data or []
+    pantry = [row for row in all_pantry if visible_to(row, user_id)]
     profiles = supabase.table("user_profile").select("*").limit(1).execute().data or []
     profile = profiles[0] if profiles else {"dietary_rules": [], "allergies": []}
     return {

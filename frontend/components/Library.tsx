@@ -41,9 +41,11 @@ export function Library() {
   const needle = query.trim().toLowerCase();
   const filtered = (recipes ?? []).filter((recipe) => {
     if (!needle) return true;
-    const title = recipe.title.toLowerCase().includes(needle);
+    const title = recipe.title?.toLowerCase().includes(needle) ?? false;
     const creator = recipe.creator_handle?.toLowerCase().includes(needle) ?? false;
-    const ingredient = recipe.ingredients.some((item) => item.name.toLowerCase().includes(needle));
+    const ingredient = (recipe.ingredients || []).some((item) =>
+      item?.name?.toLowerCase().includes(needle)
+    );
     return title || creator || ingredient;
   });
 

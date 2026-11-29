@@ -50,6 +50,8 @@ function blankDraft(): DraftRow {
 function fromParsed(item: {
   name: string;
   quantity_label: string | null;
+  quantity?: string | number | null;
+  unit?: string | null;
   storage: StoragePlace;
   brand_variant: string | null;
   use_soon: boolean;
@@ -58,6 +60,8 @@ function fromParsed(item: {
     clientId: crypto.randomUUID(),
     name: item.name,
     quantity_label: item.quantity_label || "enough",
+    quantity: item.quantity,
+    unit: item.unit,
     storage: item.storage,
     brand_variant: item.brand_variant,
     is_staple: false,
@@ -167,6 +171,8 @@ export function PantryScreen() {
         ready.map((item) => ({
           name: item.name,
           quantity_label: item.quantity_label,
+          quantity: item.quantity,
+          unit: item.unit,
           storage: item.storage,
           brand_variant: item.brand_variant,
           is_staple: item.is_staple,
@@ -194,9 +200,25 @@ export function PantryScreen() {
       return;
     }
     setError("");
+    const targetStorage: StoragePlace =
+      tab === "fridge" || tab === "freezer" || tab === "pantry"
+        ? tab
+        : /milk|yogurt|cream|cheese|butter|chicken|meat|fish|salmon|shrimp|egg|spinach|berry|berries|cilantro/i.test(name)
+        ? "fridge"
+        : /frozen|ice cream/i.test(name)
+        ? "freezer"
+        : "pantry";
     try {
       await confirmGroceries("pantry", [
-        { name, quantity_label: "enough", storage: "pantry", brand_variant: null, is_staple: false, use_soon: false, expiry_date: null },
+        {
+          name,
+          quantity_label: "enough",
+          storage: targetStorage,
+          brand_variant: null,
+          is_staple: false,
+          use_soon: targetStorage === "fridge" && /spinach|berries|salmon|fish|cilantro|chicken/i.test(name),
+          expiry_date: null,
+        },
       ]);
       setManualName("");
       await load(tab);

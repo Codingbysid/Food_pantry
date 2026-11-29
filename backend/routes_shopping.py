@@ -86,6 +86,58 @@ def patch_shopping_item(item_id: str, body: ShoppingItemUpdate, x_user_id: Optio
     return rows[0]
 
 
+class CreateShoppingItemRequest(BaseModel):
+    name: str = Field(..., min_length=1)
+    quantity: Optional[str | int | float] = None
+    unit: Optional[str] = None
+    brand_variant: Optional[str] = None
+    storage: Optional[StorageLocation] = None
+
+
+@router.post("/shopping-list")
+def create_shopping_item(body: CreateShoppingItemRequest, x_user_id: Optional[str] = Header(default=None)):
+    user_id = _user(x_user_id)
+    clean_name = _clean_name(body.name)
+    if not clean_name:
+        raise HTTPException(status_code=422, detail="An item needs a name.")
+
+    qty = str(body.quantity).strip() if body.quantity not in (None, "") else None
+    unit = (body.unit or "").strip() or None
+    label = f"{qty} {unit}".strip() if qty and unit else (qty or "enough")
+    tracking_mode = "exact" if qty and unit else "approximate"
+
+    row = {
+        "name": clean_name,
+        "quantity_label": label,
+        "quantity": qty,
+        "unit": unit,
+        "tracking_mode": tracking_mode,
+        "stock_status": "enough",
+        "brand_variant": _clean_name(body.brand_variant or "") or None,
+        "storage": body.storage or "pantry",
+        "checked": False,
+    }
+    if user_id:
+        row["user_id"] = user_id
+    supabase = _supabase()
+    res = supabase.table("shopping_list").insert(row).execute()
+    rows = res.data or []
+    if not rows:
+        raise HTTPException(status_code=502, detail="Could not create shopping item.")
+    return rows[0]
+
+
+@router.delete("/shopping-list/{item_id}")
+def delete_shopping_item(item_id: str, x_user_id: Optional[str] = Header(default=None)):
+    user_id = _user(x_user_id)
+    supabase = _supabase()
+    current = supabase.table("shopping_list").select("*").eq("id", item_id).execute().data or []
+    if not current or not visible_to(current[0], user_id):
+        raise HTTPException(status_code=404, detail="Shopping item not found.")
+    supabase.table("shopping_list").delete().eq("id", item_id).execute()
+    return {"deleted": item_id}
+
+
 @router.post("/shopping-list/move-to-pantry")
 def move_shopping_items_to_pantry(payload: MoveToPantryRequest, x_user_id: Optional[str] = Header(default=None)):
     user_id = _user(x_user_id)

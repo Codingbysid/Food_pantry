@@ -3,10 +3,11 @@ import { ROLE_META } from "@/lib/roles";
 import type { SavedRecipe } from "@/lib/types";
 
 function metaLine(recipe: SavedRecipe) {
+  const count = recipe.ingredients?.length ?? 0;
   const parts = [
     recipe.prep_time_minutes != null ? `${recipe.prep_time_minutes} min` : null,
     recipe.servings != null ? `${recipe.servings} servings` : null,
-    `${recipe.ingredients.length} ingredients`,
+    `${count} ingredients`,
   ];
   return parts.filter(Boolean).join(" · ");
 }
@@ -73,20 +74,23 @@ export function RecipeGrid({
               <p className="mt-1 text-sm text-muted">@{recipe.creator_handle.replace(/^@/, "")}</p>
             ) : null}
             <p className="mt-3 text-sm text-muted">{metaLine(recipe)}</p>
-            {recipe.tags.length > 0 ? (
+            {(recipe.tags?.length ?? 0) > 0 ? (
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {recipe.tags.map((tag) => (
+                {(recipe.tags || []).map((tag) => (
                   <span key={tag} className="rounded-full bg-[#efeae2] px-2.5 py-1 text-xs font-semibold">
                     {tag}
                   </span>
                 ))}
               </div>
             ) : null}
-            {recipe.ingredients.length > 0 ? (
+            {(recipe.ingredients?.length ?? 0) > 0 ? (
               <p className="mt-3 line-clamp-2 text-sm text-[#3f3a34]">
-                {recipe.ingredients
+                {(recipe.ingredients || [])
                   .slice(0, 4)
-                  .map((item) => `${item.name} (${ROLE_META[item.role].label.toLowerCase()})`)
+                  .map((item) => {
+                    const roleLabel = (ROLE_META[item.role] || ROLE_META.flexible).label.toLowerCase();
+                    return `${item.name} (${roleLabel})`;
+                  })
                   .join(", ")}
               </p>
             ) : null}

@@ -33,6 +33,7 @@ export function EditableRecipeCard({
   recipeId,
   onCancel,
   onSaved,
+  onDelete,
 }: {
   initial: ExtractedRecipe;
   sourceUrl: string | null;
@@ -40,6 +41,7 @@ export function EditableRecipeCard({
   recipeId?: string;
   onCancel?: () => void;
   onSaved?: (saved: SavedRecipe) => void;
+  onDelete?: () => void;
 }) {
   const router = useRouter();
   const { customCategories } = useUserProfile();
@@ -423,6 +425,19 @@ export function EditableRecipeCard({
           </p>
         ) : null}
         <div className="flex gap-2">
+          {onDelete ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (window.confirm(`Delete "${recipe.title}"? This cannot be undone.`)) {
+                  onDelete();
+                }
+              }}
+              className="h-12 rounded-2xl bg-card px-4 font-semibold text-[#9a3412] ring-1 ring-black/10 hover:bg-[#fee2e2]"
+            >
+              Delete
+            </button>
+          ) : null}
           {onCancel ? (
             <button
               type="button"
