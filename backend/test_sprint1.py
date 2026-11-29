@@ -1,7 +1,7 @@
 import os
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
@@ -118,7 +118,9 @@ class Sprint1ApiTests(unittest.TestCase):
         self.assertEqual(filled.extraction_status, "complete")
 
     def test_ingest_url_returns_fallback_payload(self):
-        with patch.object(main, "extract_recipe_from_reel", return_value={
+        database = MagicMock()
+        database.table.return_value.select.return_value.or_.return_value.execute.return_value.data = []
+        with patch.object(main, "get_supabase", return_value=database), patch.object(main, "extract_recipe_from_reel", return_value={
             "status": "needs_fallback",
             "error": "rate limited",
             "message": "Paste the caption or upload screenshots instead.",
