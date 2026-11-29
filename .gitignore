@@ -8,6 +8,7 @@ venv/
 .env.local
 *.mp4
 cookies.txt
+*cookies.txt
 *.b64
 .DS_Store
 .pytest_cache/

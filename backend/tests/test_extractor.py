@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from schemas import ExtractedRecipe, Ingredient, RecipeStep
-from services.extractor import extract_recipe_from_reel, normalize_instagram_url
+from services.extractor import ApifyExtractError, apify_actor_id, extract_recipe_from_reel, normalize_instagram_url
 
 
 class ExtractorTests(unittest.TestCase):
@@ -78,7 +78,9 @@ class ExtractorTests(unittest.TestCase):
                 fh.write("partial")
             raise RuntimeError("HTTP Error 429: Too Many Requests")
 
-        with patch("services.extractor.tempfile.mkdtemp", return_value=temp_dir), patch(
+        with patch.dict(os.environ, {"APIFY_API_TOKEN": ""}, clear=False), patch(
+            "services.extractor.tempfile.mkdtemp", return_value=temp_dir
+        ), patch(
             "services.extractor.download_instagram_reel", side_effect=fail_video
         ), patch(
             "services.extractor.extract_instagram_metadata",
@@ -93,6 +95,115 @@ class ExtractorTests(unittest.TestCase):
         self.assertTrue(result["needs_fallback"])
         self.assertEqual(result["fallback_reason"], "instagram_rate_limited")
         self.assertFalse(os.path.exists(temp_dir))
+
+    def _recipe(self) -> ExtractedRecipe:
+        return ExtractedRecipe(
+            title="Garlic Noodles",
+            creator_handle="reelcook",
+            prep_time_minutes=15,
+            servings=2,
+            ingredients=[Ingredient(name="noodles", quantity="200", unit="g", role="core")],
+            steps=[RecipeStep(step_number=1, instruction="Toss the noodles with garlic.", timing_minutes=8)],
+            tags=["Quick dinners"],
+            extraction_status="complete",
+            missing_fields=[],
+        )
+
+    def test_apify_actor_id_encodes_slash(self):
+        with patch.dict(os.environ, {"APIFY_IG_ACTOR_ID": "apify/instagram-scraper"}, clear=False):
+            self.assertEqual(apify_actor_id(), "apify~instagram-scraper")
+
+    def test_ytdlp_success_skips_apify(self):
+        def fake_download(_url, directory):
+            path = os.path.join(directory, "reel.mp4")
+            with open(path, "wb") as handle:
+                handle.write(b"video")
+            return path, "A long enough caption from the reel download itself.", "reelcook"
+
+        with patch.dict(os.environ, {"APIFY_API_TOKEN": "secret-apify-token"}, clear=False), patch(
+            "services.extractor.download_instagram_reel",
+            side_effect=fake_download,
+        ), patch(
+            "services.extractor._extract_from_local_video",
+            return_value={"status": "ok", "recipe": self._recipe().model_dump(), "raw_caption": "caption"},
+        ), patch("services.extractor.fetch_apify_reel") as apify:
+            result = extract_recipe_from_reel("https://www.instagram.com/reel/Ytdlp1/", ["Quick dinners"])
+
+        apify.assert_not_called()
+        self.assertEqual(result["status"], "ok")
+
+    def test_apify_caption_runs_after_ytdlp_fails(self):
+        caption = "Garlic noodles: toss 200g noodles with garlic for 8 minutes."
+        with patch.dict(os.environ, {"APIFY_API_TOKEN": "secret-apify-token"}, clear=False), patch(
+            "services.extractor.download_instagram_reel",
+            side_effect=RuntimeError("login required"),
+        ), patch(
+            "services.extractor.extract_instagram_metadata",
+            side_effect=RuntimeError("login required"),
+        ), patch(
+            "services.extractor.fetch_apify_reel",
+            return_value={"caption": caption, "video_url": None, "display_url": None, "creator": "reelcook"},
+        ), patch(
+            "services.extractor._generate_recipe",
+            return_value=self._recipe(),
+        ), patch("services.extractor.fetch_instagram_og_metadata") as og:
+            result = extract_recipe_from_reel("https://www.instagram.com/reel/Apify1/", ["Quick dinners"])
+
+        og.assert_not_called()
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["recipe"]["title"], "Garlic Noodles")
+        self.assertNotIn("secret-apify-token", str(result))
+
+    def test_apify_video_url_runs_after_ytdlp_fails(self):
+        with patch.dict(os.environ, {"APIFY_API_TOKEN": "secret-apify-token"}, clear=False), patch(
+            "services.extractor.download_instagram_reel",
+            side_effect=RuntimeError("login required"),
+        ), patch(
+            "services.extractor.extract_instagram_metadata",
+            side_effect=RuntimeError("login required"),
+        ), patch(
+            "services.extractor.fetch_apify_reel",
+            return_value={
+                "caption": "Garlic noodles with 200g noodles.",
+                "video_url": "https://cdn.example/reel.mp4",
+                "display_url": "https://cdn.example/cover.jpg",
+                "creator": "reelcook",
+            },
+        ), patch("services.extractor._download_remote_video") as download_video, patch(
+            "services.extractor._extract_from_local_video",
+            return_value={"status": "ok", "recipe": self._recipe().model_dump(), "raw_caption": "caption"},
+        ) as extract_video, patch("services.extractor.fetch_instagram_og_metadata") as og:
+            result = extract_recipe_from_reel("https://www.instagram.com/reel/ApifyVid/", ["Quick dinners"])
+
+        download_video.assert_called_once()
+        extract_video.assert_called_once()
+        og.assert_not_called()
+        self.assertEqual(result["status"], "ok")
+
+    def test_apify_failure_falls_back_without_leaking_token(self):
+        token = "secret-apify-token"
+        for status in ("402", "429", "timeout"):
+            with self.subTest(status=status):
+                with patch.dict(os.environ, {"APIFY_API_TOKEN": token}, clear=False), patch(
+                    "services.extractor.fetch_apify_reel",
+                    side_effect=ApifyExtractError(status),
+                ), patch(
+                    "services.extractor.download_instagram_reel",
+                    side_effect=RuntimeError("HTTP Error 429: Too Many Requests"),
+                ), patch(
+                    "services.extractor.extract_instagram_metadata",
+                    side_effect=RuntimeError("login required"),
+                ), patch(
+                    "services.extractor.fetch_instagram_og_metadata",
+                    return_value=("", None),
+                ), self.assertLogs("services.extractor", level="WARNING") as logs:
+                    result = extract_recipe_from_reel("https://www.instagram.com/reel/ApifyFail/", ["Quick dinners"])
+
+                self.assertEqual(result["status"], "needs_fallback")
+                self.assertTrue(result["needs_fallback"])
+                rendered = "\n".join(logs.output) + str(result)
+                self.assertIn(f"status={status}", rendered)
+                self.assertNotIn(token, rendered)
 
 
 if __name__ == "__main__":

@@ -1,11 +1,14 @@
 import html
+import json
 import logging
 import os
 import re
 import shutil
 import tempfile
 import time
+import uuid
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+import urllib.error
 import urllib.request
 
 import yt_dlp
@@ -18,6 +21,8 @@ from services.cookies_loader import RUNTIME_COOKIE_PATH, get_ytdlp_cookiefile
 logger = logging.getLogger(__name__)
 
 MODEL_ID = "gemini-3.8-flash"
+DEFAULT_APIFY_ACTOR = "apify/instagram-scraper"
+APIFY_TIMEOUT_SECONDS = 40
 
 DESKTOP_USER_AGENT = (
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -103,12 +108,34 @@ def _state_name(uploaded_file) -> str:
     return name if isinstance(name, str) else str(state)
 
 
+def _secret_values() -> list[str]:
+    return [
+        value
+        for value in (
+            RUNTIME_COOKIE_PATH,
+            os.getenv("YT_DLP_COOKIES_B64", ""),
+            os.getenv("APIFY_API_TOKEN", ""),
+        )
+        if value
+    ]
+
+
 def _client_error(exc: Exception) -> str:
     text = str(exc)
-    for secret in (RUNTIME_COOKIE_PATH, os.getenv("YT_DLP_COOKIES_B64", "")):
-        if secret:
-            text = text.replace(secret, "[redacted]")
+    for secret in _secret_values():
+        text = text.replace(secret, "[redacted]")
     return text[:500]
+
+
+def apify_actor_id() -> str:
+    raw = (os.getenv("APIFY_IG_ACTOR_ID") or DEFAULT_APIFY_ACTOR).strip() or DEFAULT_APIFY_ACTOR
+    return raw.replace("/", "~")
+
+
+class ApifyExtractError(Exception):
+    def __init__(self, status: str):
+        self.status = status
+        super().__init__(status)
 
 
 def _classify_fallback(exc: Exception) -> tuple[str, str]:
@@ -241,6 +268,130 @@ def _is_usable_caption(text: str) -> bool:
     return True
 
 
+def _apify_item_fields(item: dict) -> dict:
+    caption = str(item.get("caption") or item.get("text") or "").strip()
+    video_url = str(item.get("videoUrl") or item.get("video_url") or "").strip() or None
+    display_url = str(item.get("displayUrl") or item.get("display_url") or "").strip() or None
+    creator = item.get("ownerUsername") or item.get("ownerFullName") or item.get("owner")
+    if isinstance(creator, dict):
+        creator = creator.get("username") or creator.get("fullName")
+    creator = str(creator).strip() if creator else None
+    return {"caption": caption, "video_url": video_url, "display_url": display_url, "creator": creator}
+
+
+def fetch_apify_reel(url: str) -> dict:
+    """Layer 1: ask Apify for a caption and video URL. Raises ApifyExtractError on failure."""
+    token = os.getenv("APIFY_API_TOKEN", "").strip()
+    if not token:
+        raise ApifyExtractError("unconfigured")
+    actor = apify_actor_id()
+    endpoint = f"https://api.apify.com/v2/acts/{actor}/run-sync-get-dataset-items"
+    payload = json.dumps({"directUrls": [url], "resultsLimit": 1}).encode()
+    request = urllib.request.Request(
+        endpoint,
+        data=payload,
+        method="POST",
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+        },
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=APIFY_TIMEOUT_SECONDS) as response:
+            raw = response.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        raise ApifyExtractError(str(exc.code)) from exc
+    except TimeoutError as exc:
+        raise ApifyExtractError("timeout") from exc
+    except Exception as exc:
+        lowered = type(exc).__name__.lower()
+        if "timeout" in lowered or "timed out" in str(exc).lower():
+            raise ApifyExtractError("timeout") from exc
+        raise ApifyExtractError("error") from exc
+
+    try:
+        parsed = json.loads(raw) if raw else []
+    except json.JSONDecodeError as exc:
+        raise ApifyExtractError("invalid") from exc
+    if isinstance(parsed, dict):
+        parsed = parsed.get("items") or parsed.get("data") or []
+    if not isinstance(parsed, list) or not parsed or not isinstance(parsed[0], dict):
+        raise ApifyExtractError("empty")
+    fields = _apify_item_fields(parsed[0])
+    if not fields["video_url"] and not fields["caption"]:
+        raise ApifyExtractError("empty")
+    return fields
+
+
+def _download_remote_video(video_url: str, dest: str) -> None:
+    request = urllib.request.Request(video_url, headers={"User-Agent": DESKTOP_USER_AGENT})
+    with urllib.request.urlopen(request, timeout=APIFY_TIMEOUT_SECONDS) as response:
+        data = response.read(80_000_000)
+    if len(data) < 1000:
+        raise RuntimeError("downloaded video was empty")
+    with open(dest, "wb") as handle:
+        handle.write(data)
+
+
+def _extract_from_local_video(video_path: str, caption: str, creator: str | None, user_categories: list[str]) -> dict:
+    client = get_client()
+    uploaded_file = None
+    try:
+        uploaded_file = client.files.upload(file=video_path)
+        deadline = time.time() + 180
+        state = _state_name(uploaded_file)
+        while state in {"PROCESSING", "STATE_UNSPECIFIED"}:
+            if time.time() > deadline:
+                raise TimeoutError("Gemini file processing timed out")
+            time.sleep(2)
+            uploaded_file = client.files.get(name=uploaded_file.name)
+            state = _state_name(uploaded_file)
+        if state and state != "ACTIVE":
+            raise RuntimeError(f"Gemini could not process the uploaded video (state={state})")
+        prompt = f"""
+            User categories: {', '.join(user_categories)}
+            Creator handle: {creator or 'Unknown'}
+            Caption: {caption or 'No caption provided.'}
+            Extract the structured recipe from the video, audio, and caption.
+            """
+        response = client.models.generate_content(
+            model=MODEL_ID,
+            contents=[uploaded_file, prompt],
+            config=types.GenerateContentConfig(
+                system_instruction=SYSTEM_PROMPT,
+                response_mime_type="application/json",
+                response_schema=ExtractedRecipe,
+                temperature=0.1,
+            ),
+        )
+        if not response.text:
+            raise RuntimeError("Gemini returned an empty extraction")
+        data = ExtractedRecipe.model_validate_json(response.text)
+        if creator and not data.creator_handle:
+            data.creator_handle = creator
+        return {"status": "ok", "recipe": data.model_dump(), "raw_caption": caption}
+    finally:
+        if uploaded_file is not None:
+            try:
+                client.files.delete(name=uploaded_file.name)
+            except Exception:
+                pass
+
+
+def _recipe_from_caption(caption: str, creator: str | None, user_categories: list[str]) -> dict:
+    prompt = f"""
+                User categories: {', '.join(user_categories)}
+                Creator handle: {creator or 'Unknown'}
+                Caption: {caption}
+                Extract the structured recipe from this Reel caption/metadata.
+                Copy stated amounts exactly. If servings, total time, or a quantity is missing or only vague, fill a practical estimate and add an "Estimated:" note to missing_fields.
+                """
+    data = _generate_recipe([prompt])
+    if creator and not data.creator_handle:
+        data.creator_handle = creator
+    return {"status": "ok", "recipe": data.model_dump(), "raw_caption": caption}
+
+
 def _generate_recipe(contents: list) -> ExtractedRecipe:
     response = get_client().models.generate_content(
         model=MODEL_ID,
@@ -257,6 +408,37 @@ def _generate_recipe(contents: list) -> ExtractedRecipe:
     return ExtractedRecipe.model_validate_json(response.text)
 
 
+def _try_apify_recipe(
+    norm_url: str,
+    temp_dir: str,
+    user_categories: list[str],
+    fallback_caption: str | None,
+) -> dict | None:
+    if not os.getenv("APIFY_API_TOKEN", "").strip():
+        return None
+    request_id = uuid.uuid4().hex[:12]
+    try:
+        apify = fetch_apify_reel(norm_url)
+        apify_caption = (fallback_caption or apify.get("caption") or "").strip()
+        apify_creator = apify.get("creator")
+        video_url = apify.get("video_url")
+        if video_url:
+            video_path = os.path.join(temp_dir, "apify-reel.mp4")
+            try:
+                _download_remote_video(video_url, video_path)
+            except Exception:
+                video_path = ""
+            if video_path:
+                return _extract_from_local_video(video_path, apify_caption, apify_creator, user_categories)
+        if _is_usable_caption(apify_caption):
+            return _recipe_from_caption(apify_caption, apify_creator, user_categories)
+        raise ApifyExtractError("empty")
+    except Exception as exc:
+        status = getattr(exc, "status", None) or "error"
+        logger.warning("apify_extract_failed request_id=%s status=%s", request_id, status)
+        return None
+
+
 def extract_recipe_from_reel(
     url: str,
     user_categories: list[str],
@@ -264,57 +446,16 @@ def extract_recipe_from_reel(
 ) -> dict:
     norm_url = normalize_instagram_url(url)
     temp_dir = tempfile.mkdtemp()
-    video_path = None
-    uploaded_file = None
-    client = None
     primary_error: Exception | None = None
 
     try:
-        # Layer A: Full video download + multimodal Gemini extraction
+        # Layer 1: yt-dlp video download, then Gemini.
         try:
             video_path, caption, creator = download_instagram_reel(norm_url, temp_dir)
             if not video_path or not os.path.exists(video_path):
                 raise RuntimeError("yt-dlp did not produce a video file")
-
             combined_caption = fallback_caption or caption
-            client = get_client()
-
-            uploaded_file = client.files.upload(file=video_path)
-            deadline = time.time() + 180
-            state = _state_name(uploaded_file)
-            while state in {"PROCESSING", "STATE_UNSPECIFIED"}:
-                if time.time() > deadline:
-                    raise TimeoutError("Gemini file processing timed out")
-                time.sleep(2)
-                uploaded_file = client.files.get(name=uploaded_file.name)
-                state = _state_name(uploaded_file)
-
-            if state and state != "ACTIVE":
-                raise RuntimeError(f"Gemini could not process the uploaded video (state={state})")
-
-            prompt = f"""
-            User categories: {', '.join(user_categories)}
-            Creator handle: {creator or 'Unknown'}
-            Caption: {combined_caption or 'No caption provided.'}
-            Extract the structured recipe from the video, audio, and caption.
-            """
-
-            response = client.models.generate_content(
-                model=MODEL_ID,
-                contents=[uploaded_file, prompt],
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_PROMPT,
-                    response_mime_type="application/json",
-                    response_schema=ExtractedRecipe,
-                    temperature=0.1,
-                ),
-            )
-            if not response.text:
-                raise RuntimeError("Gemini returned an empty extraction")
-            data = ExtractedRecipe.model_validate_json(response.text)
-            if creator and not data.creator_handle:
-                data.creator_handle = creator
-            return {"status": "ok", "recipe": data.model_dump(), "raw_caption": combined_caption}
+            return _extract_from_local_video(video_path, combined_caption or "", creator, user_categories)
         except Exception as video_exc:
             primary_error = video_exc
             logger.warning(
@@ -340,6 +481,22 @@ def extract_recipe_from_reel(
                     _client_error(meta_exc),
                 )
 
+        ytdlp_caption_failed = False
+        if _is_usable_caption(meta_caption):
+            try:
+                return _recipe_from_caption(meta_caption, meta_creator, user_categories)
+            except Exception as cap_exc:
+                ytdlp_caption_failed = True
+                logger.warning(
+                    "Gemini caption fallback failed for url=%s: %s",
+                    norm_url,
+                    _client_error(cap_exc),
+                )
+
+        apify_result = _try_apify_recipe(norm_url, temp_dir, user_categories, fallback_caption)
+        if apify_result:
+            return apify_result
+
         if not _is_usable_caption(meta_caption):
             try:
                 og_cap, og_creator = fetch_instagram_og_metadata(norm_url)
@@ -353,23 +510,9 @@ def extract_recipe_from_reel(
                     _client_error(og_exc),
                 )
 
-        if _is_usable_caption(meta_caption):
+        if _is_usable_caption(meta_caption) and not ytdlp_caption_failed:
             try:
-                prompt = f"""
-                User categories: {', '.join(user_categories)}
-                Creator handle: {meta_creator or 'Unknown'}
-                Caption: {meta_caption}
-                Extract the structured recipe from this Reel caption/metadata.
-                Copy stated amounts exactly. If servings, total time, or a quantity is missing or only vague, fill a practical estimate and add an "Estimated:" note to missing_fields.
-                """
-                data = _generate_recipe([prompt])
-                if meta_creator and not data.creator_handle:
-                    data.creator_handle = meta_creator
-                return {
-                    "status": "ok",
-                    "recipe": data.model_dump(),
-                    "raw_caption": meta_caption,
-                }
+                return _recipe_from_caption(meta_caption, meta_creator, user_categories)
             except Exception as cap_exc:
                 logger.warning(
                     "Gemini caption fallback failed for url=%s: %s",
@@ -388,11 +531,6 @@ def extract_recipe_from_reel(
             "message": user_message,
         }
     finally:
-        if uploaded_file is not None and client is not None:
-            try:
-                client.files.delete(name=uploaded_file.name)
-            except Exception:
-                pass
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 

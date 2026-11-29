@@ -140,8 +140,14 @@ class Sprint1ApiTests(unittest.TestCase):
                 handle.write("video")
             raise RuntimeError("Instagram blocked this IP")
 
-        with patch("services.extractor.tempfile.mkdtemp", return_value=temp_dir), patch(
-            "services.extractor.download_instagram_reel", side_effect=blocked
+        with patch.dict(os.environ, {"APIFY_API_TOKEN": ""}, clear=False), patch(
+            "services.extractor.tempfile.mkdtemp", return_value=temp_dir
+        ), patch("services.extractor.download_instagram_reel", side_effect=blocked), patch(
+            "services.extractor.extract_instagram_metadata",
+            side_effect=RuntimeError("blocked"),
+        ), patch(
+            "services.extractor.fetch_instagram_og_metadata",
+            return_value=("", None),
         ):
             result = extract_recipe_from_reel("https://www.instagram.com/reel/abc/", ["Indian"])
 
