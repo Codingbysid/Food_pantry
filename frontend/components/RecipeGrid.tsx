@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ROLE_META } from "@/lib/roles";
 import type { SavedRecipe } from "@/lib/types";
+import { SkeletonCard } from "./SkeletonCard";
 
 function metaLine(recipe: SavedRecipe) {
   const count = recipe.ingredients?.length ?? 0;
@@ -24,7 +25,7 @@ export function RecipeGrid({
   searching?: string;
 }) {
   if (recipes === null && !error) {
-    return <p className="mt-8 text-muted">Loading your recipes…</p>;
+    return <SkeletonCard count={4} />;
   }
 
   if (error) {
@@ -38,17 +39,19 @@ export function RecipeGrid({
 
   if (!recipes || recipes.length === 0) {
     return (
-      <div className="mt-8 rounded-3xl border border-dashed border-[#d9d0c3] px-5 py-10 text-center">
-        <p className="font-serif text-3xl">
-          {searching ? "No recipes match that search" : filtered ? `Nothing tagged “${filtered}”` : "Nothing saved yet"}
-        </p>
-        <p className="mx-auto mt-2 max-w-sm text-muted">
+      <div className="kitchen-card mt-8 rounded-3xl px-5 py-10 text-center">
+        <p className="text-base text-muted">
           {searching
-            ? "Try a title, a creator, or an ingredient from the card."
+            ? "No recipes match that search."
             : filtered
-              ? "Try another category, or save a recipe with this tag."
-              : "Paste an Instagram Reel above. You’ll get a card you can fix before it lands here."}
+              ? `Nothing tagged “${filtered}”.`
+              : "Your library is waiting for a reel."}
         </p>
+        {!searching && !filtered ? (
+          <Link href="/add" className="mt-4 inline-flex min-h-10 items-center rounded-2xl bg-stone-900 px-4 text-sm font-semibold text-white">
+            Save your first Instagram Reel
+          </Link>
+        ) : null}
       </div>
     );
   }
@@ -57,7 +60,7 @@ export function RecipeGrid({
     <ul className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2">
       {recipes.map((recipe) => (
         <li key={recipe.id}>
-          <article className="flex h-full flex-col rounded-3xl bg-card p-4 ring-1 ring-black/5">
+          <article className="kitchen-card flex h-full flex-col rounded-3xl p-4">
             <div className="flex items-start justify-between gap-3">
               <h2 className="font-serif text-[1.7rem] leading-tight">
                 <Link href={`/recipes/${recipe.id}`} className="hover:underline">
@@ -95,10 +98,10 @@ export function RecipeGrid({
               </p>
             ) : null}
             <div className="mt-4 flex justify-end gap-2">
-              <Link href={`/recipes/${recipe.id}`} className="h-10 rounded-2xl bg-paper px-3 text-sm font-semibold leading-10 ring-1 ring-black/10">
+              <Link href={`/recipes/${recipe.id}`} className="inline-flex min-h-10 items-center rounded-2xl bg-[#FAF9F6] px-3 text-sm font-semibold ring-1 ring-stone-200">
                 View card
               </Link>
-              <Link href={`/recipes/${recipe.id}?adapt=1`} className="h-10 rounded-2xl bg-herb px-3 text-sm font-semibold leading-10 text-white">
+              <Link href={`/recipes/${recipe.id}?adapt=1`} className="inline-flex min-h-10 items-center rounded-2xl bg-herb px-3 text-sm font-semibold text-white">
                 Adapt
               </Link>
             </div>

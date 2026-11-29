@@ -1,10 +1,12 @@
 import type { Metadata, Viewport } from "next";
 import { Suspense } from "react";
 import { Newsreader, Source_Sans_3 } from "next/font/google";
+import { AuthGate } from "@/components/AuthGate";
 import { BottomNav } from "@/components/BottomNav";
 import { EditorDomGuard } from "@/components/EditorDomGuard";
 import { PwaInstallBanner } from "@/components/PwaInstallBanner";
 import { PwaRegister } from "@/components/PwaRegister";
+import { ToastProvider } from "@/components/ToastProvider";
 import "./globals.css";
 
 const sans = Source_Sans_3({
@@ -42,7 +44,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#0f6e56",
+  themeColor: "#FAF9F6",
   viewportFit: "cover",
 };
 
@@ -88,13 +90,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           }}
         />
       </head>
-      <body className="min-h-dvh" suppressHydrationWarning>
+      <body className="min-h-dvh bg-[#FAF9F6] text-[#1C1917]" suppressHydrationWarning>
         <EditorDomGuard />
-        {children}
-        <Suspense fallback={null}>
-          <PwaInstallBanner />
-          <BottomNav />
-        </Suspense>
+        <ToastProvider>
+          <AuthGate>
+            {children}
+            <Suspense fallback={null}>
+              <PwaInstallBanner />
+              <BottomNav />
+            </Suspense>
+          </AuthGate>
+        </ToastProvider>
         <PwaRegister />
       </body>
     </html>

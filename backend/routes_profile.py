@@ -78,3 +78,20 @@ def update_user_profile(payload: UserProfileUpdate, user_id: Optional[str] = Dep
     if not rows:
         raise HTTPException(status_code=502, detail="Could not save the kitchen profile.")
     return rows[0]
+
+
+@router.delete("/account")
+def delete_user_account(user_id: Optional[str] = Depends(get_current_user_id)):
+    if not user_id:
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required to delete an account.",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    try:
+        _supabase().auth.admin.delete_user(user_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="Could not delete account. Please try again.") from exc
+    return {"deleted": user_id}

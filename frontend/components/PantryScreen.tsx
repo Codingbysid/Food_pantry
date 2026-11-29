@@ -16,6 +16,7 @@ import { STORAGE_OPTIONS } from "@/lib/pantry";
 import { formatStockDisplay, UNITS } from "@/lib/quantity";
 import { STAPLES } from "@/lib/staples";
 import { Shell } from "./Shell";
+import { SkeletonCard } from "./SkeletonCard";
 import { StockSheet } from "./StockSheet";
 
 type Tab = "all" | "use_soon" | StoragePlace;
@@ -341,8 +342,9 @@ export function PantryScreen() {
           value={manualName}
           onChange={(event) => setManualName(event.target.value)}
           placeholder="Add one item, such as eggs"
+          id="pantry-item-name"
           aria-label="Add a pantry item without a photo"
-          className="h-12 min-w-0 flex-1 rounded-2xl bg-card px-3 ring-1 ring-black/10"
+          className="h-12 min-w-0 flex-1 rounded-2xl bg-white px-3 ring-1 ring-stone-200"
         />
         <button type="submit" className="h-12 rounded-2xl bg-card px-4 text-sm font-semibold ring-1 ring-black/10">
           Add
@@ -381,9 +383,18 @@ export function PantryScreen() {
         ))}
       </div>
 
-      {items === null && !error ? <p className="mt-6 text-muted">Loading the pantry…</p> : null}
+      {items === null && !error ? <SkeletonCard count={4} /> : null}
       {items && items.length === 0 ? (
-        <p className="mt-6 text-muted">Nothing in this view yet.</p>
+        tab === "all" ? (
+          <div className="kitchen-card mt-6 rounded-3xl px-5 py-10 text-center">
+            <p className="text-base text-muted">Start with what is already in the kitchen.</p>
+            <a href="#pantry-item-name" className="mt-4 inline-flex min-h-10 items-center rounded-2xl bg-stone-900 px-4 text-sm font-semibold text-white">
+              Add your first pantry items
+            </a>
+          </div>
+        ) : (
+          <p className="mt-6 text-muted">Nothing in this view yet.</p>
+        )
       ) : null}
 
       <ul className="mt-4 space-y-2">

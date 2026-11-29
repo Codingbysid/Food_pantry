@@ -1,12 +1,12 @@
 @import "tailwindcss";
 
 :root {
-  --paper: #f6f1e8;
-  --ink: #1c1915;
-  --muted: #5e574e;
-  --card: #fffdf9;
+  --paper: #faf9f6;
+  --ink: #1c1917;
+  --muted: #57534e;
+  --card: #ffffff;
   --herb: #0f6e56;
-  --line: #e6dfd4;
+  --line: #e7e5e4;
   --banner: #fbf3d5;
   --banner-ink: #6b4300;
 }
@@ -42,6 +42,28 @@ body {
 button,
 a,
 input,
-textarea {
+textarea,
+select {
   -webkit-tap-highlight-color: transparent;
+}
+
+.kitchen-card {
+  background: #ffffff;
+  border: 1px solid color-mix(in srgb, #e7e5e4 80%, transparent);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+@keyframes shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.skeleton {
+  background-image: linear-gradient(90deg, #f5f5f4 0%, #e7e5e4 45%, #f5f5f4 90%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s ease-in-out infinite;
 }

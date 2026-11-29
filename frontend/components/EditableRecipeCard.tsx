@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { saveRecipe, updateRecipe } from "@/lib/api";
+import { useToast } from "./ToastProvider";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { ROLE_META, ROLES } from "@/lib/roles";
 import type { ExtractedRecipe, Ingredient, IngredientRole, RecipeDraft, RecipeStep, SavedRecipe } from "@/lib/types";
@@ -44,6 +45,7 @@ export function EditableRecipeCard({
   onDelete?: () => void;
 }) {
   const router = useRouter();
+  const { toast } = useToast();
   const { customCategories } = useUserProfile();
   const [recipe, setRecipe] = useState<ExtractedRecipe>(initial);
   const [source, setSource] = useState(sourceUrl ?? "");
@@ -148,6 +150,7 @@ export function EditableRecipeCard({
     try {
       if (recipeId) {
         const updated = await updateRecipe(recipeId, draft);
+        toast("Recipe saved.", "success");
         if (onSaved) {
           onSaved(updated);
         } else {
@@ -155,10 +158,13 @@ export function EditableRecipeCard({
         }
       } else {
         await saveRecipe(draft);
+        toast("Recipe saved.", "success");
         router.push("/");
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save this recipe.");
+      const message = err instanceof Error ? err.message : "Could not save this recipe.";
+      setError(message);
+      toast(message, "error");
       setSaving(false);
     }
   }

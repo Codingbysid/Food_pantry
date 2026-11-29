@@ -5,6 +5,7 @@ import { adaptRecipe, confirmGroceries, saveAdaptation } from "@/lib/api";
 import { applyDiffEdits, type AdaptationDiff, type ChatMessage, type SavedAdaptation } from "@/lib/adapt";
 import type { PantryDraft } from "@/lib/pantry";
 import { RecipeDiffView } from "./RecipeDiffView";
+import { useToast } from "./ToastProvider";
 
 type Props = {
   recipeId: string;
@@ -23,6 +24,7 @@ export function AdaptDrawer({ recipeId, open, initialRequest = "", onClose, onSa
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const { toast } = useToast();
 
   if (!open) return null;
 
@@ -56,8 +58,11 @@ export function AdaptDrawer({ recipeId, open, initialRequest = "", onClose, onSa
       const saved = await saveAdaptation(recipeId, applyDiffEdits(updated), prompt || updated.adapted_title);
       onSaved(saved);
       setNotice("Saved as its own version. The original card is unchanged.");
+      toast("Adaptation saved.", "success");
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not save that version.");
+      const message = err instanceof Error ? err.message : "Could not save that version.";
+      setError(message);
+      toast(message, "error");
     } finally {
       setSaving(false);
     }

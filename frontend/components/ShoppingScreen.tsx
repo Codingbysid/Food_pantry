@@ -7,6 +7,8 @@ import type { ShoppingItem, StoragePlace } from "@/lib/pantry";
 import { STORAGE_OPTIONS } from "@/lib/pantry";
 import { UNITS } from "@/lib/quantity";
 import { Shell } from "./Shell";
+import { SkeletonCard } from "./SkeletonCard";
+import { useToast } from "./ToastProvider";
 
 export function ShoppingScreen() {
   const [items, setItems] = useState<ShoppingItem[] | null>(null);
@@ -16,6 +18,7 @@ export function ShoppingScreen() {
   const [storage, setStorage] = useState<StoragePlace>("fridge");
   const [movedTo, setMovedTo] = useState<StoragePlace | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const { toast } = useToast();
   const [newItemName, setNewItemName] = useState("");
   const [adding, setAdding] = useState(false);
   const [transferLines, setTransferLines] = useState<
@@ -132,12 +135,16 @@ export function ShoppingScreen() {
       }));
       const result = await transferShoppingToPantry(key, lines);
       const place = storage === "pantry" ? "pantry cupboard" : storage;
-      setNotice(`Moved ${result.moved_item_ids.length} item(s) to the ${place}.`);
+      const message = `Moved ${result.moved_item_ids.length} item(s) to the ${place}.`;
+      setNotice(message);
+      toast(message, "success");
       setMovedTo(storage);
       setConfirmOpen(false);
       await refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not move those items.");
+      const message = err instanceof Error ? err.message : "Could not move those items.";
+      setError(message);
+      toast(message, "error");
     } finally {
       setMoving(false);
     }
@@ -156,6 +163,7 @@ export function ShoppingScreen() {
         <input
           value={newItemName}
           onChange={(e) => setNewItemName(e.target.value)}
+          id="shopping-add"
           placeholder="Add an item to buy (e.g. olive oil)"
           aria-label="Add shopping item"
           className="h-12 min-w-0 flex-1 rounded-2xl bg-card px-4 ring-1 ring-black/10 focus:ring-herb outline-none text-base"
@@ -185,12 +193,14 @@ export function ShoppingScreen() {
         </p>
       ) : null}
 
-      {items === null ? <p className="text-muted">Loading the list…</p> : null}
+      {items === null ? <SkeletonCard count={3} /> : null}
 
       {items && items.length === 0 && !error ? (
-        <div className="rounded-3xl border border-dashed border-[#d9d0c3] px-5 py-10 text-center">
-          <p className="font-serif text-3xl">Nothing to buy</p>
-          <p className="mt-2 text-muted">Add an item above, or plan missing items from a recipe.</p>
+        <div className="kitchen-card rounded-3xl px-5 py-10 text-center">
+          <p className="text-base text-muted">Nothing is waiting to be bought.</p>
+          <a href="#shopping-add" className="mt-4 inline-flex min-h-10 items-center rounded-2xl bg-stone-900 px-4 text-sm font-semibold text-white">
+            Add your first shopping item
+          </a>
         </div>
       ) : null}
 

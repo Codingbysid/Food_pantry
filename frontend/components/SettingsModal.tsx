@@ -1,9 +1,11 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { getProfile, saveProfile } from "@/lib/api";
+import { deleteAccount, getProfile, saveProfile } from "@/lib/api";
 import { CATEGORIES } from "@/lib/categories";
 import { PROFILE_UPDATED, type UserProfile } from "@/lib/profile";
+import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import { useToast } from "./ToastProvider";
 
 type TagField = "allergies" | "dietary_rules" | "custom_categories";
 
@@ -32,6 +34,12 @@ export function SettingsModal({
   const [allergyInput, setAllergyInput] = useState("");
   const [dietInput, setDietInput] = useState("");
   const [categoryInput, setCategoryInput] = useState("");
+  const [userEmail, setUserEmail] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const { toast } = useToast();
 
   useEffect(() => {
     if (!isOpen) return;
@@ -52,6 +60,14 @@ export function SettingsModal({
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
+    if (isSupabaseConfigured) {
+      supabase.auth
+        .getSession()
+        .then(({ data }) => {
+          if (!cancelled) setUserEmail(data.session?.user?.email ?? null);
+        })
+        .catch(() => undefined);
+    }
     return () => {
       cancelled = true;
     };
@@ -87,13 +103,58 @@ export function SettingsModal({
       });
       setProfile(saved);
       setStatus("Saved.");
+      toast("Kitchen settings saved.", "success");
       onSaved?.(saved);
       window.dispatchEvent(new Event(PROFILE_UPDATED));
       window.setTimeout(onClose, 400);
     } catch {
       setStatus("Could not save settings. Check that the API is running.");
+      toast("Could not save settings.", "error");
     } finally {
       setSaving(false);
+    }
+  }
+
+  function clearLocalAuthKeys() {
+    try {
+      localStorage.removeItem("pantry_user_id");
+      localStorage.removeItem("user_id");
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  async function handleSignOut() {
+    setSigningOut(true);
+    setStatus("");
+    try {
+      if (isSupabaseConfigured) {
+        await supabase.auth.signOut();
+      }
+      clearLocalAuthKeys();
+      onClose();
+    } catch {
+      setStatus("Could not sign out. Try again.");
+    } finally {
+      setSigningOut(false);
+    }
+  }
+
+  async function handleDeleteAccount() {
+    if (deleteConfirmText.trim() !== "DELETE") return;
+    setDeletingAccount(true);
+    setStatus("");
+    try {
+      await deleteAccount();
+      if (isSupabaseConfigured) {
+        await supabase.auth.signOut().catch(() => undefined);
+      }
+      clearLocalAuthKeys();
+      onClose();
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Could not delete account.");
+    } finally {
+      setDeletingAccount(false);
     }
   }
 
@@ -168,6 +229,80 @@ export function SettingsModal({
               onRemove={(value) => removeTag("custom_categories", value)}
               onSuggest={() => undefined}
             />
+
+            <section className="space-y-3 border-t border-line pt-5">
+              <h3 className="text-sm font-semibold uppercase tracking-wider text-muted">Account</h3>
+              {userEmail ? (
+                <p className="text-sm text-ink">
+                  Signed in as <span className="font-semibold">{userEmail}</span>
+                </p>
+              ) : null}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  disabled={signingOut || deletingAccount}
+                  className="h-11 rounded-2xl bg-paper px-4 text-sm font-semibold text-ink ring-1 ring-black/10 disabled:opacity-50"
+                >
+                  {signingOut ? "Signing out…" : "Sign Out"}
+                </button>
+                {!confirmDeleteOpen ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConfirmDeleteOpen(true);
+                      setDeleteConfirmText("");
+                    }}
+                    disabled={signingOut || deletingAccount}
+                    className="h-11 rounded-2xl bg-[#fde8e2] px-4 text-sm font-semibold text-[#9a3412] disabled:opacity-50"
+                  >
+                    Delete Account
+                  </button>
+                ) : null}
+              </div>
+
+              {confirmDeleteOpen ? (
+                <div className="space-y-2.5 rounded-2xl bg-[#fde8e2]/60 p-3.5 ring-1 ring-[#9a3412]/20">
+                  <p className="text-sm font-semibold text-[#9a3412]">
+                    This permanently deletes your account, recipes, pantry, shopping list, and settings.
+                  </p>
+                  <label htmlFor="delete-account-confirm" className="block text-xs font-semibold text-[#9a3412]">
+                    Type DELETE to confirm
+                  </label>
+                  <input
+                    id="delete-account-confirm"
+                    type="text"
+                    value={deleteConfirmText}
+                    onChange={(e) => setDeleteConfirmText(e.target.value)}
+                    placeholder="DELETE"
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    className="h-11 w-full rounded-xl bg-card px-3 text-sm ring-1 ring-[#9a3412]/30 outline-none"
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteOpen(false);
+                        setDeleteConfirmText("");
+                      }}
+                      disabled={deletingAccount}
+                      className="h-10 rounded-xl bg-card px-3 text-sm font-semibold ring-1 ring-black/10"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDeleteAccount}
+                      disabled={deletingAccount || deleteConfirmText.trim() !== "DELETE"}
+                      className="h-10 rounded-xl bg-[#9a3412] px-4 text-sm font-semibold text-white disabled:opacity-40"
+                    >
+                      {deletingAccount ? "Deleting…" : "Confirm permanent deletion"}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+            </section>
           </div>
         )}
 

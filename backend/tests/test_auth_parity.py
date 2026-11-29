@@ -264,3 +264,28 @@ class AuthParityTests(unittest.TestCase):
             get_a = client.get(f"/api/recipes/{recipe_a_id}", headers={"Authorization": f"Bearer {user_a_token}"})
             self.assertEqual(get_a.status_code, 200)
             self.assertEqual(get_a.json()["title"], "User A Salad")
+
+    def test_delete_account_requires_auth_and_calls_supabase_admin(self):
+        client = TestClient(main.app)
+        fake_supabase = MagicMock()
+
+        with patch.dict(
+            os.environ,
+            {"ENV": "production", "SUPABASE_JWT_SECRET": TEST_JWT_SECRET},
+            clear=True,
+        ), patch.object(main, "get_supabase", return_value=fake_supabase):
+            # Missing auth or spoofed X-User-Id must fail with 401 in production.
+            self.assertEqual(client.delete("/api/account").status_code, 401)
+            self.assertEqual(client.delete("/api/account", headers={"X-User-Id": "attacker"}).status_code, 401)
+            fake_supabase.auth.admin.delete_user.assert_not_called()
+
+            # Valid Bearer token deletes that user via Supabase Admin API.
+            token = make_hs256_jwt("user-to-delete")
+            res = client.delete("/api/account", headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual(res.json(), {"deleted": "user-to-delete"})
+            fake_supabase.auth.admin.delete_user.assert_called_once_with("user-to-delete")
+
+        # Even in test env, deleting an account without a resolved user must return 401.
+        with patch.dict(os.environ, {"ENV": "test"}, clear=True):
+            self.assertEqual(client.delete("/api/account").status_code, 401)

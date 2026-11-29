@@ -10,6 +10,7 @@ import type {
   StoragePlace,
 } from "./pantry";
 import type { IngestResponse, RecipeDraft, SavedRecipe } from "./types";
+import { isSupabaseConfigured, supabase } from "./supabase";
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -17,44 +18,8 @@ function apiUrl(path: string) {
   return `${API_URL}${path}`;
 }
 
-function getAuthToken(): string | null {
-  if (typeof window === "undefined") return null;
-  try {
-    const directToken = localStorage.getItem("supabase_access_token") || localStorage.getItem("access_token");
-    if (directToken) return directToken;
-
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key && ((key.startsWith("sb-") && key.endsWith("-auth-token")) || key.includes("supabase.auth.token"))) {
-        const raw = localStorage.getItem(key);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          const token = parsed?.access_token || parsed?.currentSession?.access_token;
-          if (token) return token;
-        }
-      }
-    }
-
-    if (typeof document !== "undefined" && document.cookie) {
-      const match = document.cookie.match(/(?:^|;\s*)(?:sb-[^=]+-auth-token|sb_access_token|access_token)=([^;]+)/);
-      if (match) {
-        try {
-          const decoded = decodeURIComponent(match[1]);
-          const parsed = JSON.parse(decoded);
-          if (parsed?.access_token) return parsed.access_token;
-        } catch {
-          return decodeURIComponent(match[1]);
-        }
-      }
-    }
-  } catch {
-    // Ignore storage/cookie read errors
-  }
-  return null;
-}
-
-function getUserId(): string | null {
-  if (typeof window === "undefined") return null;
+function getDevUserId(): string | null {
+  if (typeof window === "undefined" || process.env.NODE_ENV === "production") return null;
   try {
     return localStorage.getItem("pantry_user_id") || localStorage.getItem("user_id");
   } catch {
@@ -86,14 +51,24 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     headers.set("Content-Type", "application/json");
   }
 
-  const token = getAuthToken();
-  if (token && !headers.has("Authorization")) {
-    headers.set("Authorization", `Bearer ${token}`);
+  if (typeof window !== "undefined" && isSupabaseConfigured && !headers.has("Authorization")) {
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (session?.access_token) {
+        headers.set("Authorization", `Bearer ${session.access_token}`);
+      }
+    } catch {
+      // Ignore session lookup errors; unauthenticated calls will receive 401 if protected.
+    }
   }
 
-  const userId = getUserId();
-  if (userId && !headers.has("X-User-Id")) {
-    headers.set("X-User-Id", userId);
+  if (!headers.has("Authorization")) {
+    const devUserId = getDevUserId();
+    if (devUserId && !headers.has("X-User-Id")) {
+      headers.set("X-User-Id", devUserId);
+    }
   }
 
   const init: RequestInit = {
@@ -107,11 +82,18 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
   } catch {
     throw new Error("Unable to reach the server. Please check your internet connection or try again.");
   }
+  if (response.status === 401 && typeof window !== "undefined" && isSupabaseConfigured) {
+    await supabase.auth.signOut().catch(() => undefined);
+  }
   if (!response.ok) throw new Error(await errorMessage(response));
   return response.json() as Promise<T>;
 }
 
 export const request = apiFetch;
+
+export function deleteAccount() {
+  return apiFetch<{ deleted: string }>("/api/account", { method: "DELETE" });
+}
 
 const inflightIngest = new Map<string, Promise<IngestResponse>>();
 

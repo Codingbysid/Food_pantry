@@ -7,6 +7,7 @@ import type { Recommendation, TonightBuckets } from "@/lib/adapt";
 import type { PantryDraft } from "@/lib/pantry";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { HomeTabs } from "./HomeTabs";
+import { SkeletonCard } from "./SkeletonCard";
 import { Brand, Shell } from "./Shell";
 
 const EMPTY_BUCKETS: TonightBuckets = {
@@ -177,7 +178,7 @@ export function TonightScreen() {
         ))}
       </div>
 
-      {loading ? <p className="mt-6 text-muted">Checking the pantry against saved recipes…</p> : null}
+      {loading ? <SkeletonCard count={4} /> : null}
       {error ? (
         <p role="alert" className="mt-6 text-sm text-[#9a3412]">
           {error}
@@ -185,9 +186,11 @@ export function TonightScreen() {
       ) : null}
 
       {!loading && !error && total === 0 ? (
-        <div className="mt-6 rounded-3xl border border-dashed border-[#d9d0c3] px-5 py-10 text-center">
-          <p className="font-serif text-3xl">Nothing to cook from yet</p>
-          <p className="mt-2 text-muted">Save a recipe, then stock the pantry. Garnish-only gaps still count as ready.</p>
+        <div className="kitchen-card mt-6 rounded-3xl px-5 py-10 text-center">
+          <p className="text-base text-muted">Save a reel to see what you can cook tonight.</p>
+          <Link href="/add" className="mt-4 inline-flex min-h-10 items-center rounded-2xl bg-stone-900 px-4 text-sm font-semibold text-white">
+            Save your first Instagram Reel
+          </Link>
         </div>
       ) : null}
 
@@ -235,12 +238,27 @@ function RecommendationCard({
   const missing = recipe.missing_required ?? [];
   const summary = recipe.swap_plan?.[0] || recipe.what_changes;
   const primary = recipe.bucket === "ready_to_cook" ? "Cook" : recipe.bucket === "unresolved" ? "Finish card" : "Adapt";
+  const pills = [
+    recipe.bucket === "ready_to_cook" ? { label: "Ready to cook", className: "bg-emerald-100 text-emerald-900" } : null,
+    recipe.bucket === "works_with_swap" ? { label: "Works with a swap", className: "bg-amber-100 text-amber-950" } : null,
+    recipe.is_use_soon_priority ? { label: "Use these first", className: "bg-amber-100 text-amber-950" } : null,
+    recipe.bucket === "almost_there" ? { label: "Almost there", className: "bg-stone-100 text-stone-900" } : null,
+  ].filter((item): item is { label: string; className: string } => Boolean(item));
 
   return (
-    <article className="rounded-3xl bg-card p-4 ring-1 ring-black/5">
+    <article className="kitchen-card rounded-3xl p-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-xl font-semibold leading-tight">{recipe.title}</h3>
+          {pills.length > 0 ? (
+            <div className="flex flex-wrap gap-2">
+              {pills.map((pill) => (
+                <span key={pill.label} className={`inline-flex min-h-10 items-center rounded-full px-3 text-xs font-semibold ${pill.className}`}>
+                  {pill.label}
+                </span>
+              ))}
+            </div>
+          ) : null}
+          <h3 className="mt-2 text-xl font-semibold leading-tight text-stone-900">{recipe.title}</h3>
           <p className="mt-1 text-sm text-muted">
             {recipe.prep_time_minutes ? `${recipe.prep_time_minutes} min` : "Time not listed"}
             {recipe.is_use_soon_priority ? " · Use soon" : ""}
@@ -267,7 +285,7 @@ function RecommendationCard({
         </dl>
       ) : null}
       <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
-        <button type="button" onClick={() => setDetailsOpen((open) => !open)} className="h-10 rounded-2xl px-3 text-sm font-semibold text-muted">
+        <button type="button" onClick={() => setDetailsOpen((open) => !open)} className="min-h-10 rounded-2xl px-3 text-sm font-semibold text-muted">
           {detailsOpen ? "Hide why" : "Why this works"}
         </button>
         {missing.length > 0 ? (
@@ -275,14 +293,14 @@ function RecommendationCard({
             type="button"
             onClick={onAddMissing}
             disabled={added || adding}
-            className="h-10 rounded-2xl bg-paper px-3 text-sm font-semibold ring-1 ring-black/10 disabled:text-herb"
+            className="min-h-10 rounded-2xl bg-[#FAF9F6] px-3 text-sm font-semibold ring-1 ring-black/10 disabled:text-herb"
           >
             {added ? "Added to list" : adding ? "Adding…" : `Add ${missing.length} missing`}
           </button>
         ) : null}
         <Link
           href={recipe.bucket === "ready_to_cook" ? `/recipes/${recipe.recipe_id}` : `/recipes/${recipe.recipe_id}?adapt=1`}
-          className="h-10 rounded-2xl bg-herb px-3 text-sm font-semibold leading-10 text-white"
+          className="inline-flex min-h-10 items-center rounded-2xl bg-herb px-3 text-sm font-semibold text-white"
         >
           {primary}
         </Link>

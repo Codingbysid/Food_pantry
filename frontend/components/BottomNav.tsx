@@ -30,12 +30,16 @@ export function BottomNav() {
                 <Link
                   href={item.href}
                   aria-current={current ? "page" : undefined}
-                  className={`flex h-16 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
-                    current ? "text-herb" : "text-muted"
-                  }`}
+                  className="flex h-16 items-center justify-center text-[11px] font-semibold active:scale-95"
                 >
-                  <NavIcon name={item.label} />
-                  {item.label}
+                  <span
+                    className={`flex min-h-10 min-w-14 flex-col items-center justify-center gap-0.5 rounded-2xl px-2 ${
+                      current ? "bg-stone-100 text-stone-900" : "text-muted"
+                    }`}
+                  >
+                    <NavIcon name={item.label} />
+                    {item.label}
+                  </span>
                 </Link>
               </li>
             );
@@ -45,12 +49,16 @@ export function BottomNav() {
               type="button"
               onClick={() => setSettingsOpen(true)}
               aria-pressed={settingsOpen}
-              className={`flex h-16 w-full flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${
-                settingsOpen ? "text-herb" : "text-muted"
-              }`}
+              className="flex h-16 w-full items-center justify-center text-[11px] font-semibold active:scale-95"
             >
-              <NavIcon name="Settings" />
-              Settings
+              <span
+                className={`flex min-h-10 min-w-14 flex-col items-center justify-center gap-0.5 rounded-2xl px-2 ${
+                  settingsOpen ? "bg-stone-100 text-stone-900" : "text-muted"
+                }`}
+              >
+                <NavIcon name="Settings" />
+                Settings
+              </span>
             </button>
           </li>
         </ul>
