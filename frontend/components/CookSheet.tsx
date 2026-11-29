@@ -96,14 +96,37 @@ export function CookSheet({
     try {
       const activeLines = linesState.flatMap((line, index) => {
         if (!line.pantry_item_id) return [];
-        const exact = plan?.lines[index]?.tracking_mode === "exact";
+        const planLine = plan?.lines[index];
+        const exact = planLine?.tracking_mode === "exact";
         const hasUsage = Boolean(line.usage_quantity.trim());
+        const remainingCheck =
+          exact && !line.skip && hasUsage && planLine
+            ? calculateRemaining(
+                planLine.available_quantity,
+                planLine.available_unit,
+                line.usage_quantity,
+                line.usage_unit,
+              )
+            : null;
+        const clampedToZero = Boolean(
+          remainingCheck?.shortfall && planLine?.available_quantity && planLine?.available_unit,
+        );
         return [
           {
             pantry_item_id: line.pantry_item_id,
             skip: line.skip,
-            usage_quantity: !exact || line.skip || !hasUsage ? null : line.usage_quantity.trim(),
-            usage_unit: !exact || line.skip || !hasUsage ? null : line.usage_unit || null,
+            usage_quantity:
+              !exact || line.skip || !hasUsage
+                ? null
+                : clampedToZero
+                  ? planLine!.available_quantity!
+                  : line.usage_quantity.trim(),
+            usage_unit:
+              !exact || line.skip || !hasUsage
+                ? null
+                : clampedToZero
+                  ? planLine!.available_unit!
+                  : line.usage_unit || null,
             expected_quantity: exact ? line.expected_quantity : null,
             approximate_status:
               line.skip || (exact && hasUsage) ? ("unchanged" as const) : line.approximate_status,
@@ -258,6 +281,11 @@ export function CookSheet({
                               Unknown quantity
                             </span>
                           ) : null}
+                          {!state.skip && remainingInfo?.shortfall && remainingInfo.shortfallUnit ? (
+                            <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
+                              Short by {remainingInfo.shortfall} {remainingInfo.shortfallUnit} — stock will drop to 0
+                            </span>
+                          ) : null}
                         </div>
 
                         <div className="mt-1 text-xs text-muted">
@@ -279,6 +307,30 @@ export function CookSheet({
 
                         {line.unit_mismatch ? (
                           <p className="mt-1 text-xs text-amber-900">{line.detail}</p>
+                        ) : null}
+                        {line.unit_mismatch && line.spice_estimate ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const est = line.spice_estimate!;
+                              setLinesState((prev) =>
+                                prev.map((s, i) =>
+                                  i === idx
+                                    ? {
+                                        ...s,
+                                        skip: false,
+                                        usage_quantity: est.grams,
+                                        usage_unit: est.unit,
+                                        approximate_status: "unchanged",
+                                      }
+                                    : s,
+                                ),
+                              );
+                            }}
+                            className="mt-1.5 inline-flex items-center rounded-full bg-[#e7f3ef] px-2.5 py-1 text-xs font-semibold text-herb ring-1 ring-herb/20 hover:bg-[#d7ebe4]"
+                          >
+                            {line.spice_estimate.label}
+                          </button>
                         ) : null}
                       </div>
 

@@ -20,14 +20,18 @@ from services.quantity import (
     add_amounts,
     assess_stock,
     display_stock,
+    estimate_spice_grams,
     format_decimal,
+    from_base,
     has_incompatible_measured_unit,
     is_unspecified_quantity,
     parse_recipe_amount,
+    parse_recipe_amount_details,
     same_batch,
     scale_amount,
     stock_fields_from_input,
     subtract_amounts,
+    to_base,
     D,
 )
 
@@ -102,16 +106,36 @@ def mark_out(row: dict, user_id: Optional[str] = None) -> dict:
     return set_approximate(row, "out", user_id)
 
 
-def _line_requirement(ingredient: dict, recipe_servings, chosen_servings) -> Optional[tuple[str, str]]:
-    parsed = parse_recipe_amount(ingredient.get("quantity"), ingredient.get("unit"))
-    if parsed is None:
+def compute_shortfall(available_qty, available_unit: Optional[str], usage_qty, usage_unit: Optional[str]) -> Optional[dict]:
+    """Return shortfall breakdown when usage exceeds available stock in the same unit family."""
+    if available_qty in (None, "") or not available_unit or usage_qty in (None, "") or not usage_unit:
         return None
-    if chosen_servings is None or recipe_servings is None or str(chosen_servings) == str(recipe_servings):
-        return parsed
     try:
-        return scale_amount(parsed[0], parsed[1], recipe_servings, chosen_servings)
+        avail_base, avail_family = to_base(available_qty, available_unit)
+        usage_base, usage_family = to_base(usage_qty, usage_unit)
     except QuantityError:
         return None
+    if avail_family != usage_family or usage_base <= avail_base:
+        return None
+    amt, unit = from_base(usage_base - avail_base, avail_family)
+    qty_str = format_decimal(amt)
+    return {"quantity": qty_str, "unit": unit, "display": f"{qty_str} {unit}"}
+
+
+def _scale_pair(pair: Optional[tuple[str, str]], recipe_servings, chosen_servings) -> Optional[tuple[str, str]]:
+    if pair is None:
+        return None
+    if chosen_servings is None or recipe_servings is None or str(chosen_servings) == str(recipe_servings):
+        return pair
+    try:
+        return scale_amount(pair[0], pair[1], recipe_servings, chosen_servings)
+    except QuantityError:
+        return None
+
+
+def _line_requirement(ingredient: dict, recipe_servings, chosen_servings) -> Optional[tuple[str, str]]:
+    parsed = parse_recipe_amount(ingredient.get("quantity"), ingredient.get("unit"))
+    return _scale_pair(parsed, recipe_servings, chosen_servings)
 
 
 def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chosen_servings, user_id: Optional[str] = None) -> dict:
@@ -124,19 +148,43 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
         if not name:
             continue
         key = identity(name)
+        details = parse_recipe_amount_details(ingredient.get("quantity"), ingredient.get("unit"))
         if key not in totals:
             totals[key] = {
                 "name": name,
                 "role": ingredient.get("role") or "core",
+                "display_quantity": details.get("display_quantity"),
                 "required": None,
+                "fallback_estimate": None,
                 "unparsed": False,
                 "is_unspecified": False,
                 "has_unconvertible_unit": False,
                 "scaled": False,
             }
             order.append(key)
-        required = _line_requirement(ingredient, recipe_servings, chosen_servings)
         slot = totals[key]
+
+        raw_est = (
+            (details["estimated_amount"], details["estimated_unit"])
+            if details.get("estimated_amount") and details.get("estimated_unit")
+            else None
+        )
+        scaled_est = _scale_pair(raw_est, recipe_servings, chosen_servings)
+        if scaled_est is not None:
+            if slot["fallback_estimate"] is None:
+                slot["fallback_estimate"] = scaled_est
+            else:
+                try:
+                    slot["fallback_estimate"] = add_amounts(
+                        slot["fallback_estimate"][0],
+                        slot["fallback_estimate"][1],
+                        scaled_est[0],
+                        scaled_est[1],
+                    )
+                except QuantityError:
+                    pass
+
+        required = _line_requirement(ingredient, recipe_servings, chosen_servings)
         if required is None:
             slot["unparsed"] = True
             raw_qty = ingredient.get("quantity")
@@ -178,6 +226,8 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                     "available_unit": None,
                     "shortfall_quantity": None,
                     "shortfall_unit": None,
+                    "shortfall_amount": None,
+                    "spice_estimate": None,
                     "tracking_mode": None,
                     "stock_status": None,
                     "scaled": slot["scaled"] and not slot["unparsed"],
@@ -216,6 +266,15 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
             assessment = assess_stock(None, eval_rows)
         else:
             assessment = assess_stock(slot["required"], eval_rows)
+            if (
+                assessment.get("unit_mismatch")
+                and slot.get("fallback_estimate") is not None
+                and slot["fallback_estimate"] != slot["required"]
+            ):
+                fallback_assessment = assess_stock(slot["fallback_estimate"], eval_rows)
+                if not fallback_assessment.get("unit_mismatch"):
+                    required = slot["fallback_estimate"]
+                    assessment = fallback_assessment
         batch = assessment.get("batch")
         if not owned and batch is not None:
             swap_item = batch
@@ -297,6 +356,11 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
             projected_stock = "Confirm amount used" if unspecified_quantity else "Choose status after cooking"
 
         default_selected = line_state in {"missing", "short"} and not is_optional and not bool(swap_item)
+        spice_estimate = (
+            estimate_spice_grams(slot["name"], required[0], required[1], avail_u)
+            if unit_mismatch and required is not None and avail_u
+            else None
+        )
 
         lines.append(
             {
@@ -304,6 +368,7 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "role": slot["role"],
                 "state": line_state,
                 "detail": detail,
+                "display_quantity": slot.get("display_quantity"),
                 "required_quantity": None if not required else required[0],
                 "required_unit": None if not required else required[1],
                 "pantry_item_id": None if not batch else batch.get("id"),
@@ -311,6 +376,12 @@ def plan_meal(ingredients: list[dict], pantry: list[dict], recipe_servings, chos
                 "available_unit": avail_u,
                 "shortfall_quantity": None if not assessment.get("shortfall") else assessment["shortfall"]["quantity"],
                 "shortfall_unit": None if not assessment.get("shortfall") else assessment["shortfall"]["unit"],
+                "shortfall_amount": (
+                    f"{assessment['shortfall']['quantity']} {assessment['shortfall']['unit']}"
+                    if assessment.get("shortfall")
+                    else None
+                ),
+                "spice_estimate": spice_estimate,
                 "tracking_mode": batch_mode,
                 "stock_status": None if not batch else batch.get("stock_status"),
                 "scaled": slot["scaled"] and not slot["unparsed"],

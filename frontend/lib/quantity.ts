@@ -75,7 +75,13 @@ export function calculateRemaining(
   availUnit?: string | null,
   usageQty?: string | number | null,
   usageUnit?: string | null
-): { remaining: string; unit: string; isOut: boolean } | null {
+): {
+  remaining: string;
+  unit: string;
+  isOut: boolean;
+  shortfall: string | null;
+  shortfallUnit: string | null;
+} | null {
   if (availQty === undefined || availQty === null || availQty === "" || !availUnit) return null;
   if (usageQty === undefined || usageQty === null || usageQty === "" || !usageUnit) return null;
 
@@ -120,24 +126,175 @@ export function calculateRemaining(
     return null;
   }
 
+  const fmt = (val: number) => String(Math.round(val * 100) / 100);
+
   if (isMass) {
     const diff = a * massFactor[aUnit] - u * massFactor[uUnit];
-    if (diff <= 0) return { remaining: "0", unit: availUnit, isOut: true };
-    if (aUnit === "kg" && diff >= 1000) {
-      return { remaining: String(Math.round((diff / 1000) * 100) / 100), unit: "kg", isOut: false };
+    if (diff < 0) {
+      const over = Math.abs(diff);
+      return {
+        remaining: "0",
+        unit: availUnit,
+        isOut: true,
+        shortfall: over >= 1000 ? fmt(over / 1000) : fmt(over),
+        shortfallUnit: over >= 1000 ? "kg" : "g",
+      };
     }
-    return { remaining: String(Math.round(diff * 100) / 100), unit: "g", isOut: false };
+    if (diff === 0) {
+      return { remaining: "0", unit: availUnit, isOut: true, shortfall: null, shortfallUnit: null };
+    }
+    if (aUnit === "kg" && diff >= 1000) {
+      return { remaining: fmt(diff / 1000), unit: "kg", isOut: false, shortfall: null, shortfallUnit: null };
+    }
+    return { remaining: fmt(diff), unit: "g", isOut: false, shortfall: null, shortfallUnit: null };
   }
 
   if (isVol) {
     const diff = a * volFactor[aUnit] - u * volFactor[uUnit];
-    if (diff <= 0) return { remaining: "0", unit: availUnit, isOut: true };
-    if (diff >= 1000) {
-      return { remaining: String(Math.round((diff / 1000) * 100) / 100), unit: "L", isOut: false };
+    if (diff < 0) {
+      const over = Math.abs(diff);
+      return {
+        remaining: "0",
+        unit: availUnit,
+        isOut: true,
+        shortfall: over >= 1000 ? fmt(over / 1000) : fmt(over),
+        shortfallUnit: over >= 1000 ? "L" : "ml",
+      };
     }
-    return { remaining: String(Math.round(diff * 100) / 100), unit: "ml", isOut: false };
+    if (diff === 0) {
+      return { remaining: "0", unit: availUnit, isOut: true, shortfall: null, shortfallUnit: null };
+    }
+    if (diff >= 1000) {
+      return { remaining: fmt(diff / 1000), unit: "L", isOut: false, shortfall: null, shortfallUnit: null };
+    }
+    return { remaining: fmt(diff), unit: "ml", isOut: false, shortfall: null, shortfallUnit: null };
   }
 
   const diff = a - u;
-  return { remaining: String(Math.max(0, Math.round(diff * 100) / 100)), unit: availUnit, isOut: diff <= 0 };
+  if (diff < 0) {
+    return {
+      remaining: "0",
+      unit: availUnit,
+      isOut: true,
+      shortfall: fmt(Math.abs(diff)),
+      shortfallUnit: availUnit,
+    };
+  }
+  return { remaining: fmt(diff), unit: availUnit, isOut: diff === 0, shortfall: null, shortfallUnit: null };
+}
+
+function normalizePantryGroupName(name: string): string {
+  const cleaned = (name || "")
+    .toLowerCase()
+    .replace(/\([^)]*\)/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return "";
+  const parts = cleaned.split(" ");
+  const last = parts[parts.length - 1];
+  if (last.length > 4 && last.endsWith("ies")) {
+    parts[parts.length - 1] = `${last.slice(0, -3)}y`;
+  } else if (last.length > 4 && (last.endsWith("ches") || last.endsWith("shes") || last.endsWith("xes") || last.endsWith("oes"))) {
+    parts[parts.length - 1] = last.slice(0, -2);
+  } else if (last.length > 3 && last.endsWith("s") && !last.endsWith("ss") && !last.endsWith("us") && !last.endsWith("is")) {
+    parts[parts.length - 1] = last.slice(0, -1);
+  }
+  return parts.join(" ");
+}
+
+export function computeCombinedPantryTotals(
+  items: Array<{
+    id?: string;
+    name: string;
+    tracking_mode?: string | null;
+    quantity?: string | number | null;
+    unit?: string | null;
+    stock_status?: string | null;
+  }>,
+): Record<string, { display: string; count: number }> {
+  const massFactor: Record<string, number> = { g: 1, gram: 1, grams: 1, kg: 1000, kilogram: 1000, kilograms: 1000 };
+  const volFactor: Record<string, number> = {
+    ml: 1,
+    milliliter: 1,
+    millilitre: 1,
+    milliliters: 1,
+    millilitres: 1,
+    l: 1000,
+    liter: 1000,
+    litre: 1000,
+    liters: 1000,
+    litres: 1000,
+    tsp: 5,
+    teaspoon: 5,
+    teaspoons: 5,
+    tbsp: 15,
+    tbs: 15,
+    tablespoon: 15,
+    tablespoons: 15,
+    "fl oz": 29.57,
+    floz: 29.57,
+    "fl. oz.": 29.57,
+    cup: 240,
+    cups: 240,
+  };
+  const countUnits = new Set(["count", "egg", "eggs", "clove", "cloves"]);
+
+  const groups = new Map<string, { family: "mass" | "volume" | "count"; baseSum: number; ids: string[] }>();
+
+  for (const item of items) {
+    if (!item.id) continue;
+    const status = (item.stock_status || "").toLowerCase();
+    if (status === "out") continue;
+    const mode = item.tracking_mode ?? (item.quantity ? "exact" : "approximate");
+    if (mode !== "exact") continue;
+    if (item.quantity === undefined || item.quantity === null || item.quantity === "" || !item.unit) continue;
+
+    const num = parseFloat(String(item.quantity));
+    if (isNaN(num) || num <= 0) continue;
+
+    const u = item.unit.trim().toLowerCase();
+    let family: "mass" | "volume" | "count" | null = null;
+    let base = 0;
+    if (u in massFactor) {
+      family = "mass";
+      base = num * massFactor[u];
+    } else if (u in volFactor) {
+      family = "volume";
+      base = num * volFactor[u];
+    } else if (countUnits.has(u)) {
+      family = "count";
+      base = num;
+    }
+    if (!family) continue;
+
+    const normName = normalizePantryGroupName(item.name);
+    if (!normName) continue;
+    const key = `${normName}::${family}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.baseSum += base;
+      existing.ids.push(item.id);
+    } else {
+      groups.set(key, { family, baseSum: base, ids: [item.id] });
+    }
+  }
+
+  const fmt = (val: number) => String(Math.round(val * 100) / 100);
+  const out: Record<string, { display: string; count: number }> = {};
+
+  for (const group of groups.values()) {
+    if (group.ids.length <= 1) continue;
+    let display = "";
+    if (group.family === "mass") {
+      display = group.baseSum >= 1000 ? `${fmt(group.baseSum / 1000)} kg` : `${fmt(group.baseSum)} g`;
+    } else if (group.family === "volume") {
+      display = group.baseSum >= 1000 ? `${fmt(group.baseSum / 1000)} L` : `${fmt(group.baseSum)} ml`;
+    } else {
+      display = `${fmt(group.baseSum)} count`;
+    }
+    for (const id of group.ids) {
+      out[id] = { display, count: group.ids.length };
+    }
+  }
+  return out;
 }

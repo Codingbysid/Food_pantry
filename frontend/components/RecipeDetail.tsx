@@ -122,6 +122,7 @@ export function RecipeDetail({
                 initial={recipe}
                 sourceUrl={recipe.source_url}
                 rawCaption={recipe.raw_caption}
+                sourceType={recipe.source_type ?? null}
                 onCancel={() => setIsEditing(false)}
                 onDelete={handleDelete}
                 onSaved={(updated) => {
@@ -220,6 +221,7 @@ function AdaptedCookView({ adaptation }: { adaptation: SavedAdaptation }) {
             {item.quantity ? `${item.quantity} ` : ""}
             {item.unit ? `${item.unit} ` : ""}
             {item.name}
+            {item.note ? <span className="text-sm text-muted"> ({item.note})</span> : null}
           </li>
         ))}
       </ul>

@@ -166,7 +166,8 @@ export default function ChatPage() {
         extraction_status: "complete",
         missing_fields: [],
         source_url: null,
-        raw_caption: `AI Suggestion — ${suggestion.summary}`,
+        raw_caption: suggestion.summary || null,
+        source_type: "ai_suggestion",
       });
       setSavedSuggestionMap((prev) => ({ ...prev, [cardKey]: saved.id }));
       setRecipes((prev) => [saved, ...(prev ?? [])]);

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
   addShoppingItem,
   confirmGroceries,
@@ -13,7 +13,7 @@ import {
 } from "@/lib/api";
 import type { GroceryDestination, PantryDraft, PantryItem, StoragePlace } from "@/lib/pantry";
 import { STORAGE_OPTIONS } from "@/lib/pantry";
-import { formatStockDisplay, UNITS } from "@/lib/quantity";
+import { computeCombinedPantryTotals, formatStockDisplay, UNITS } from "@/lib/quantity";
 import { STAPLES } from "@/lib/staples";
 import { Shell } from "./Shell";
 import { SkeletonCard } from "./SkeletonCard";
@@ -105,6 +105,7 @@ export function PantryScreen() {
   const manualSubmitRef = useRef(false);
   const toShoppingRef = useRef<string | null>(null);
   const { toast } = useToast();
+  const combinedTotals = useMemo(() => computeCombinedPantryTotals(items ?? []), [items]);
 
   async function load(nextTab = tab) {
     const rows = await listPantry(
@@ -481,6 +482,11 @@ export function PantryScreen() {
                 <span className="inline-flex h-9 items-center rounded-full bg-[#efeae2] px-3 text-sm font-semibold">
                   {formatStockDisplay(item)}
                 </span>
+                {combinedTotals[item.id] ? (
+                  <span className="inline-flex h-9 items-center rounded-full bg-[#e7f3ef] px-3 text-xs font-semibold text-herb">
+                    Total: {combinedTotals[item.id].display}
+                  </span>
+                ) : null}
                 {item.tracking_mode === "exact" ? (
                   <>
                     <button

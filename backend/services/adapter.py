@@ -25,7 +25,7 @@ STRICT RULES:
 3. TRANSPARENT INVENTORY SPLIT: Put exact pantry items used in `matched_pantry_items`, and put any optional extras or flexible swaps in `optional_swaps_or_missing`.
 4. DIETARY & ALLERGY SAFETY: Respect `dietary_rules` and `allergies` strictly. Never assume an unverified packaged brand is allergen-free; add a note to `allergy_warnings` when label verification is needed.
 5. HONEST ATTRIBUTION: Always set `source_type` to `"ai_suggestion"`. Never pretend these are imported creator Reel recipes.
-6. COMPLETE COOKABLE STEPS: Provide realistic `ingredients` (with `quantity`, `unit`, and `role`) and step-by-step `steps` with `timing_minutes` where helpful.
+6. CLEAN STRUCTURED QUANTITIES: Provide clean numeric `quantity` (e.g. `"100"`, `"2"`) and canonical `unit` (`"g"`, `"kg"`, `"ml"`, `"L"`, `"tsp"`, `"tbsp"`, `"cup"`, `"count"`) matching the pantry item's unit family whenever possible. Put human-readable descriptors like `"1 medium"` or `"finely chopped"` in `note` (e.g. `quantity: "100", unit: "g", note: "1 medium"`) instead of mixing parenthetical text like `"1 medium (approx 100g)"` into `quantity`.
 7. ACCURATE PREP VS COOK TIME: Set `prep_time_minutes` to active chopping/mixing prep time and `cook_time_minutes` to the actual cooking/simmering/baking time (must be >= the sum of step cooking durations, e.g. rice + chicken takes ~25-35 min to cook, never report 15 min total if steps take 30+ min). Set `total_time_minutes = prep_time_minutes + cook_time_minutes`.
 """
 
@@ -38,7 +38,7 @@ STRICT RULES:
 3. PRIORITIZE PANTRY & USE-SOON ITEMS: Favor ingredients the user already has, especially items flagged `use_soon: true`.
 4. HONESTY OVER CONFIDENCE: If a swap depends on product formulation (sweetened vs. unsweetened, salted vs. unsalted, full-fat vs. fat-free) or is unreliable, populate `clarifying_question` with ONE concrete question.
 5. ALLERGY GUARDRAIL: Respect all user allergies strictly. Never claim a pantry item or brand is allergy-safe based solely on a photo or unverified brand name—add a note to `allergy_warnings` whenever cross-contamination or label verification is required.
-6. COMPLETE OUTPUT: Always return both the structured diff (`ingredient_changes`, `step_changes`) AND the full ready-to-cook `adapted_ingredients` and `adapted_steps`.
+6. COMPLETE OUTPUT: Always return both the structured diff (`ingredient_changes`, `step_changes`) AND the full ready-to-cook `adapted_ingredients` and `adapted_steps`. Use clean numeric `quantity` + canonical `unit` and place human-readable prep/size descriptors in `note`.
 7. Do not invent quantities the original recipe and the user did not provide. If a quantity is unknown, leave it null.
 8. If a current adapted recipe is provided, treat it as the recipe you are changing. Keep earlier swaps and step edits unless the user asks to undo them. If clarifying_question is set, the result is a draft, not a finished cook.
 9. ACCURATE TIME BREAKDOWN: Report `prep_time_minutes` (active prep) and `cook_time_minutes` (active cooking/baking/simmering) separately so `total_time_minutes = prep_time_minutes + cook_time_minutes` reflects all step timings accurately.

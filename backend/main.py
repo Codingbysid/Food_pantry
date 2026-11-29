@@ -1,5 +1,7 @@
+import json
 import logging
 import os
+import re
 from datetime import datetime, timezone
 from typing import Optional
 from uuid import uuid4
@@ -163,11 +165,12 @@ def ingest_url(body: IngestUrlRequest, user_id: Optional[str] = Depends(get_curr
                 and _normalize_source_url(str(r.get("source_url"))) == norm_url
             ]
         if user_existing:
+            enriched_existing = _enrich_recipe_times(user_existing[0])
             return {
                 "status": "duplicate",
                 "message": "This recipe is already in your collection.",
-                "recipe": user_existing[0],
-                "recipe_id": user_existing[0].get("id"),
+                "recipe": enriched_existing,
+                "recipe_id": enriched_existing.get("id"),
             }
     except Exception:
         pass
@@ -192,17 +195,128 @@ async def ingest_fallback(
     return extract_recipe_from_fallback(caption, payloads, _categories_from_form(user_categories))
 
 
-def _enrich_recipe_times(row: dict, cook_hint: Optional[int] = None) -> dict:
+_META_RE = re.compile(r"^<!--pantry_meta:(\{.*?\})-->\n?", re.DOTALL)
+_VALID_SOURCE_TYPES = {"ai_suggestion", "instagram", "manual", "sample"}
+
+
+def _decode_pantry_meta(raw_caption: Optional[str]) -> tuple[Optional[str], dict]:
+    if not raw_caption or not isinstance(raw_caption, str):
+        return raw_caption, {}
+    match = _META_RE.match(raw_caption)
+    if not match:
+        return raw_caption, {}
+    meta: dict = {}
+    try:
+        parsed = json.loads(match.group(1))
+        if isinstance(parsed, dict):
+            meta = parsed
+    except Exception:
+        meta = {}
+    cleaned = raw_caption[match.end() :]
+    return (cleaned if cleaned != "" else None), meta
+
+
+def _encode_pantry_meta(
+    raw_caption: Optional[str],
+    cook: Optional[int],
+    total: Optional[int],
+    source_type: Optional[str],
+) -> Optional[str]:
+    cleaned, _ = _decode_pantry_meta(raw_caption)
+    meta: dict = {}
+    if cook is not None:
+        meta["cook"] = int(cook)
+    if total is not None:
+        meta["total"] = int(total)
+    if source_type in _VALID_SOURCE_TYPES:
+        meta["source"] = source_type
+    if not meta:
+        return cleaned
+    header = f"<!--pantry_meta:{json.dumps(meta, separators=(',', ':'))}-->"
+    return f"{header}\n{cleaned}" if cleaned else header
+
+
+def _infer_source_type(row: dict, explicit: Optional[str] = None) -> str:
+    if explicit in _VALID_SOURCE_TYPES:
+        return str(explicit)
+    row_source = row.get("source_type")
+    if row_source in _VALID_SOURCE_TYPES:
+        return str(row_source)
+    source_url = str(row.get("source_url") or "").lower()
+    if "instagram.com" in source_url or "instagr.am" in source_url:
+        return "instagram"
+    caption = str(row.get("raw_caption") or "").strip()
+    if caption.startswith("AI Suggestion"):
+        return "ai_suggestion"
+    if row.get("is_sample") or (not source_url and "sample" in str(row.get("title") or "").lower()):
+        return "sample"
+    return "manual"
+
+
+def _is_missing_column_error(exc: Exception) -> bool:
+    text = str(exc).lower()
+    return (
+        "pgrst204" in text
+        or "schema cache" in text
+        or "does not exist" in text
+        or "could not find" in text
+    )
+
+
+def _enrich_recipe_times(
+    row: dict,
+    cook_hint: Optional[int] = None,
+    total_hint: Optional[int] = None,
+    source_hint: Optional[str] = None,
+) -> dict:
+    clean_caption, meta = _decode_pantry_meta(row.get("raw_caption"))
+    enriched = dict(row)
+    enriched["raw_caption"] = clean_caption
+
+    resolved_cook = (
+        cook_hint
+        if cook_hint is not None
+        else (row.get("cook_time_minutes") if row.get("cook_time_minutes") is not None else meta.get("cook"))
+    )
+    resolved_total = (
+        total_hint
+        if total_hint is not None
+        else (row.get("total_time_minutes") if row.get("total_time_minutes") is not None else meta.get("total"))
+    )
+    resolved_source = _infer_source_type(
+        enriched,
+        source_hint or row.get("source_type") or meta.get("source"),
+    )
+
     prep, cook, total = reconcile_recipe_times(
         row.get("prep_time_minutes"),
-        cook_hint if cook_hint is not None else row.get("cook_time_minutes"),
+        resolved_cook,
         row.get("steps") or [],
+        total_time_minutes=resolved_total,
     )
-    enriched = dict(row)
     enriched["prep_time_minutes"] = prep
     enriched["cook_time_minutes"] = cook
     enriched["total_time_minutes"] = total
+    enriched["source_type"] = resolved_source
     return enriched
+
+
+def _persist_recipe_write(supabase, table_op, payload: dict, raw_caption: Optional[str], cook: Optional[int], total: Optional[int], source_type: str):
+    native_payload = dict(payload)
+    native_payload["cook_time_minutes"] = cook
+    native_payload["total_time_minutes"] = total
+    native_payload["source_type"] = source_type
+    try:
+        return table_op(supabase.table("recipes"), native_payload).execute()
+    except Exception as exc:
+        if not _is_missing_column_error(exc):
+            raise
+        fallback_payload = dict(payload)
+        fallback_payload.pop("cook_time_minutes", None)
+        fallback_payload.pop("total_time_minutes", None)
+        fallback_payload.pop("source_type", None)
+        fallback_payload["raw_caption"] = _encode_pantry_meta(raw_caption, cook, total, source_type)
+        return table_op(supabase.table("recipes"), fallback_payload).execute()
 
 
 @app.post("/api/recipes")
@@ -212,18 +326,34 @@ def create_recipe(body: RecipeCreate, user_id: Optional[str] = Depends(get_curre
 
     supabase = get_supabase()
     payload = body.model_dump()
-    cook_hint = payload.pop("cook_time_minutes", None)
-    payload.pop("total_time_minutes", None)
+    prep, cook, total = reconcile_recipe_times(
+        body.prep_time_minutes,
+        body.cook_time_minutes,
+        payload.get("steps") or [],
+        total_time_minutes=body.total_time_minutes,
+    )
+    payload["prep_time_minutes"] = prep
     payload["title"] = body.title.strip()
     if payload.get("source_url"):
         payload["source_url"] = _normalize_source_url(payload["source_url"])
+    source_type = _infer_source_type(payload, body.source_type)
+    raw_caption = payload.get("raw_caption")
     if user_id:
         payload["user_id"] = user_id
-    result = supabase.table("recipes").insert(payload).execute()
+
+    result = _persist_recipe_write(
+        supabase,
+        lambda tbl, data: tbl.insert(data),
+        payload,
+        raw_caption,
+        cook,
+        total,
+        source_type,
+    )
     rows = result.data or []
     if not rows:
         raise HTTPException(status_code=502, detail="Supabase did not return the saved recipe.")
-    return _enrich_recipe_times(rows[0], cook_hint=cook_hint)
+    return _enrich_recipe_times(rows[0], cook_hint=cook, total_hint=total, source_hint=source_type)
 
 
 @app.get("/api/recipes")
@@ -244,21 +374,39 @@ def update_recipe(recipe_id: str, body: RecipeCreate, user_id: Optional[str] = D
     supabase = get_supabase()
     _recipe_or_404(supabase, recipe_id, user_id)
     payload = body.model_dump()
-    cook_hint = payload.pop("cook_time_minutes", None)
-    payload.pop("total_time_minutes", None)
+    prep, cook, total = reconcile_recipe_times(
+        body.prep_time_minutes,
+        body.cook_time_minutes,
+        payload.get("steps") or [],
+        total_time_minutes=body.total_time_minutes,
+    )
+    payload["prep_time_minutes"] = prep
     payload["title"] = body.title.strip()
+    if payload.get("source_url"):
+        payload["source_url"] = _normalize_source_url(payload["source_url"])
+    source_type = _infer_source_type(payload, body.source_type)
+    raw_caption = payload.get("raw_caption")
     payload["updated_at"] = datetime.now(timezone.utc).isoformat()
-    result = supabase.table("recipes").update(payload).eq("id", recipe_id).execute()
+
+    result = _persist_recipe_write(
+        supabase,
+        lambda tbl, data: tbl.update(data).eq("id", recipe_id),
+        payload,
+        raw_caption,
+        cook,
+        total,
+        source_type,
+    )
     rows = result.data or []
     if not rows:
         raise HTTPException(status_code=404, detail="Recipe not found.")
-    return _enrich_recipe_times(rows[0], cook_hint=cook_hint)
+    return _enrich_recipe_times(rows[0], cook_hint=cook, total_hint=total, source_hint=source_type)
 
 
 @app.get("/api/recipes/{recipe_id}")
 def get_recipe(recipe_id: str, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = get_supabase()
-    return _enrich_recipe_times(_recipe_or_404(supabase, recipe_id, user_id))
+    return _recipe_or_404(supabase, recipe_id, user_id)
 
 
 @app.delete("/api/recipes/{recipe_id}")
@@ -277,7 +425,7 @@ def _recipe_or_404(supabase, recipe_id: str, user_id: Optional[str] = None) -> d
     rows = supabase.table("recipes").select("*").eq("id", recipe_id).limit(1).execute().data or []
     if not rows or not visible_to(rows[0], user_id):
         raise HTTPException(status_code=404, detail="Recipe not found.")
-    return rows[0]
+    return _enrich_recipe_times(rows[0])
 
 
 def _load_user_pantry_and_profile(supabase, user_id: Optional[str]) -> tuple[list[dict], dict]:
@@ -345,7 +493,7 @@ def chat_endpoint(
     supabase = get_supabase()
     pantry, profile = _load_user_pantry_and_profile(supabase, user_id)
     all_recipes = supabase.table("recipes").select("*").order("created_at", desc=True).execute().data or []
-    recipes = [row for row in all_recipes if visible_to(row, user_id)]
+    recipes = [_enrich_recipe_times(row) for row in all_recipes if visible_to(row, user_id)]
 
     resolved_mode = body.mode
     if resolved_mode is None:
@@ -496,7 +644,7 @@ def save_adaptation(recipe_id: str, body: SaveAdaptationRequest, user_id: Option
 def tonight_recommendations(tag: Optional[str] = Query("All"), user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = get_supabase()
     all_recipes = supabase.table("recipes").select("*").order("created_at", desc=True).execute().data or []
-    recipes = [r for r in all_recipes if visible_to(r, user_id)]
+    recipes = [_enrich_recipe_times(r) for r in all_recipes if visible_to(r, user_id)]
     all_pantry = supabase.table("pantry_items").select("*").execute().data or []
     pantry = [row for row in all_pantry if visible_to(row, user_id)]
     prof_query = supabase.table("user_profile").select("*")

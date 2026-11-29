@@ -67,6 +67,7 @@ export type PlanMealLine = {
   role: string;
   state: "enough" | "short" | "missing" | "check" | "unit_mismatch" | "unknown_quantity" | "unspecified_quantity";
   detail: string;
+  display_quantity?: string | null;
   required_quantity: string | null;
   required_unit: string | null;
   pantry_item_id: string | null;
@@ -74,6 +75,8 @@ export type PlanMealLine = {
   available_unit: string | null;
   shortfall_quantity: string | null;
   shortfall_unit: string | null;
+  shortfall_amount?: string | null;
+  spice_estimate?: { grams: string; unit: string; label: string } | null;
   tracking_mode: TrackingMode | null;
   stock_status: StockStatus | null;
   scaled: boolean;

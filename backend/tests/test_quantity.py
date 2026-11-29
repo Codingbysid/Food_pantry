@@ -7,12 +7,14 @@ from services.quantity import (
     assess_stock,
     canonical_unit,
     dimension,
+    estimate_spice_grams,
     from_base,
     has_incompatible_measured_unit,
     interpret_label,
     is_unspecified_quantity,
     packages_to_remaining,
     parse_recipe_amount,
+    parse_recipe_amount_details,
     scale_amount,
     stock_fields_from_input,
     subtract_amounts,
@@ -297,6 +299,36 @@ class QuantityArithmeticTests(unittest.TestCase):
 
         self.assertFalse(is_unspecified_quantity("8", "oz"))
         self.assertTrue(has_incompatible_measured_unit("8", "oz"))
+
+    def test_parenthetical_estimate_parsing_and_spice_estimates(self):
+        details_onion = parse_recipe_amount_details("1 medium (approx 100g)", None)
+        self.assertEqual(details_onion["display_quantity"], "1 medium (approx 100g)")
+        self.assertIsNone(details_onion["primary"])
+        self.assertEqual(details_onion["estimated_amount"], "100")
+        self.assertEqual(details_onion["estimated_unit"], "g")
+        self.assertEqual(parse_recipe_amount("1 medium (approx 100g)", None), ("100", "g"))
+        self.assertFalse(has_incompatible_measured_unit("1 medium (approx 100g)", None))
+
+        details_garlic = parse_recipe_amount_details("2 cloves (~10 g)", None)
+        self.assertEqual(details_garlic["primary"], ("2", "count"))
+        self.assertEqual(details_garlic["estimated_amount"], "10")
+        self.assertEqual(details_garlic["estimated_unit"], "g")
+
+        details_cup = parse_recipe_amount_details("1 cup (240ml)", None)
+        self.assertEqual(details_cup["primary"], ("1", "cup"))
+        self.assertEqual(details_cup["estimated_amount"], "240")
+        self.assertEqual(details_cup["estimated_unit"], "ml")
+
+        # Spice estimate is strictly an opt-in helper; assess_stock still flags g vs tsp as unit_mismatch
+        mismatch = assess_stock(
+            ("1", "tsp"),
+            [{"id": "p-turmeric", "tracking_mode": "exact", "quantity": "50", "unit": "g", "stock_status": "enough"}],
+        )
+        self.assertTrue(mismatch["unit_mismatch"])
+        est = estimate_spice_grams("turmeric", "1", "tsp", "g")
+        self.assertEqual(est, {"grams": "3", "unit": "g", "label": "Use ~3 g est. (1 tsp)"})
+        cumin_est = estimate_spice_grams("cumin powder", "1", "tsp", "g")
+        self.assertEqual(cumin_est["grams"], "2.5")
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@ import { saveRecipe, updateRecipe } from "@/lib/api";
 import { useToast } from "./ToastProvider";
 import { useUserProfile } from "@/lib/useUserProfile";
 import { ROLE_META, ROLES } from "@/lib/roles";
-import type { ExtractedRecipe, Ingredient, IngredientRole, RecipeDraft, RecipeStep, SavedRecipe } from "@/lib/types";
+import type { ExtractedRecipe, Ingredient, IngredientRole, RecipeDraft, RecipeSourceType, RecipeStep, SavedRecipe } from "@/lib/types";
 
 const fieldClass =
   "w-full rounded-2xl bg-[#f6f1e8] px-3 py-2.5 text-base text-ink outline-none ring-1 ring-transparent focus:ring-herb";
@@ -31,6 +31,7 @@ export function EditableRecipeCard({
   initial,
   sourceUrl,
   rawCaption,
+  sourceType,
   recipeId,
   onCancel,
   onSaved,
@@ -39,6 +40,7 @@ export function EditableRecipeCard({
   initial: ExtractedRecipe;
   sourceUrl: string | null;
   rawCaption: string | null;
+  sourceType?: RecipeSourceType | null;
   recipeId?: string;
   onCancel?: () => void;
   onSaved?: (saved: SavedRecipe) => void;
@@ -123,12 +125,19 @@ export function EditableRecipeCard({
       return;
     }
 
+    const cleanedSourceUrl = blankToNull(source);
+    const resolvedSourceType =
+      sourceType ??
+      recipe.source_type ??
+      (cleanedSourceUrl && /instagram\.com|instagr\.am/i.test(cleanedSourceUrl) ? "instagram" : null);
+
     const draft: RecipeDraft = {
       ...recipe,
       title: recipe.title.trim(),
       creator_handle: blankToNull(recipe.creator_handle ?? ""),
-      source_url: blankToNull(source),
+      source_url: cleanedSourceUrl,
       raw_caption: rawCaption,
+      source_type: resolvedSourceType,
       ingredients: recipe.ingredients.map((item) => ({
         ...item,
         name: item.name.trim(),

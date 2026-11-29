@@ -106,10 +106,19 @@ export function FinishCooking({
       const isExact = line.tracking_mode === "exact";
       const hasUsage = Boolean(state.usage_quantity.trim());
       if (isExact && hasUsage) {
+        const remainingCheck = calculateRemaining(
+          line.available_quantity,
+          line.available_unit,
+          state.usage_quantity,
+          state.usage_unit,
+        );
+        const clampedToZero = Boolean(
+          remainingCheck?.shortfall && line.available_quantity && line.available_unit,
+        );
         linesPayload.push({
           pantry_item_id: id,
-          usage_quantity: state.usage_quantity.trim(),
-          usage_unit: state.usage_unit || null,
+          usage_quantity: clampedToZero ? line.available_quantity! : state.usage_quantity.trim(),
+          usage_unit: clampedToZero ? line.available_unit! : state.usage_unit || null,
           expected_quantity: state.expected_quantity,
           approximate_status: "unchanged",
         });
@@ -259,6 +268,11 @@ export function FinishCooking({
                     {!line.unit_mismatch && !line.unspecified_quantity && line.unknown_quantity ? (
                       <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-900">
                         Unknown quantity
+                      </span>
+                    ) : null}
+                    {remaining?.shortfall && remaining.shortfallUnit ? (
+                      <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[11px] font-semibold text-rose-900">
+                        Short by {remaining.shortfall} {remaining.shortfallUnit} — stock will drop to 0
                       </span>
                     ) : null}
                   </div>

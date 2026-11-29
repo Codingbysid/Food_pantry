@@ -49,13 +49,28 @@ def reconcile_recipe_times(
     prep_time_minutes: Optional[int],
     cook_time_minutes: Optional[int],
     steps: list,
+    total_time_minutes: Optional[int] = None,
 ) -> tuple[Optional[int], Optional[int], Optional[int]]:
-    """Return (prep_time_minutes, cook_time_minutes, total_time_minutes) consistent with step durations."""
+    """Return (prep_time_minutes, cook_time_minutes, total_time_minutes) consistent with step durations.
+
+    When an already-reconciled (prep, cook, total) tuple is provided (prep + cook == total),
+    preserve those exact numbers verbatim without re-running step inflation or double-counting prep.
+    """
     step_total = sum_step_minutes(steps)
     prep = max(0, int(prep_time_minutes)) if prep_time_minutes is not None else None
     cook = max(0, int(cook_time_minutes)) if cook_time_minutes is not None else None
+    total = max(0, int(total_time_minutes)) if total_time_minutes is not None else None
+
+    if prep is not None and cook is not None and total is not None and prep + cook == total:
+        return prep, cook, total
+
+    if total is not None and prep is not None and cook is None and total >= prep:
+        return prep, total - prep, total
 
     if prep is None and cook is None:
+        if total is not None and total > 0:
+            eff_cook = max(total, step_total)
+            return 0, eff_cook, eff_cook
         if step_total > 0:
             return 0, step_total, step_total
         return None, None, None

@@ -2,10 +2,13 @@ export type IngredientRole = "core" | "flexible" | "garnish";
 
 export type ExtractionStatus = "complete" | "needs_review";
 
+export type RecipeSourceType = "ai_suggestion" | "instagram" | "manual" | "sample";
+
 export type Ingredient = {
   name: string;
   quantity: string | null;
   unit: string | null;
+  note?: string | null;
   role: IngredientRole;
 };
 
@@ -27,6 +30,7 @@ export type ExtractedRecipe = {
   tags: string[];
   extraction_status: ExtractionStatus;
   missing_fields: string[];
+  source_type?: RecipeSourceType | null;
 };
 
 export type RecipeDraft = ExtractedRecipe & {

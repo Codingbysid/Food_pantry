@@ -55,6 +55,7 @@ class AdaptationDiffResponse(BaseModel):
             self.prep_time_minutes,
             self.cook_time_minutes,
             self.adapted_steps,
+            total_time_minutes=self.total_time_minutes,
         )
         self.prep_time_minutes = prep
         self.cook_time_minutes = cook
@@ -104,6 +105,7 @@ class PantryDishSuggestion(BaseModel):
             self.prep_time_minutes,
             self.cook_time_minutes,
             self.steps,
+            total_time_minutes=self.total_time_minutes,
         )
         self.prep_time_minutes = prep
         self.cook_time_minutes = cook

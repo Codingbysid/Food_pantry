@@ -25,6 +25,7 @@ const MANUAL_TEMPLATE: ExtractedRecipe = {
   tags: [],
   extraction_status: "complete",
   missing_fields: [],
+  source_type: "manual",
 };
 
 const SAMPLE_RECIPE: ExtractedRecipe = {
@@ -60,6 +61,7 @@ const SAMPLE_RECIPE: ExtractedRecipe = {
   tags: ["High protein", "Quick dinners"],
   extraction_status: "complete",
   missing_fields: [],
+  source_type: "sample",
 };
 
 function isHttpUrl(value: string) {
@@ -448,6 +450,15 @@ function AddRecipeSession({ initialUrl }: { initialUrl: string }) {
               initial={recipe}
               sourceUrl={entryKind === "import" ? url || initialUrl || null : null}
               rawCaption={rawCaption}
+              sourceType={
+                entryKind === "sample"
+                  ? "sample"
+                  : entryKind === "manual"
+                    ? "manual"
+                    : /instagram\.com|instagr\.am/i.test(url || initialUrl || "")
+                      ? "instagram"
+                      : "manual"
+              }
               onCancel={resetToIdle}
               onSaved={(saved) => {
                 clearPersistedDraft();

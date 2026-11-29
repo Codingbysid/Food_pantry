@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import main
 from services.inventory import (
     add_stock,
+    compute_shortfall,
     confirm_cook,
     mark_out,
     plan_meal,
@@ -528,6 +529,84 @@ class InventoryServiceTests(unittest.TestCase):
         self.assertEqual(line["pantry_item_id"], "p-pasta")
         self.assertEqual(line["projected_quantity"], "300")
         self.assertFalse(line["default_selected_for_shopping"])
+
+    def test_plan_meal_parenthetical_estimate_onion_and_shortfall_and_spice_estimate(self):
+        pantry = [
+            {
+                "id": "p-onion",
+                "user_id": "u-cook-1",
+                "name": "onions",
+                "tracking_mode": "exact",
+                "quantity": "500",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "500 g",
+            },
+            {
+                "id": "p-garlic",
+                "user_id": "u-cook-1",
+                "name": "garlic",
+                "tracking_mode": "exact",
+                "quantity": "100",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "100 g",
+            },
+            {
+                "id": "p-rice",
+                "user_id": "u-cook-1",
+                "name": "rice",
+                "tracking_mode": "exact",
+                "quantity": "1250",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "1250 g",
+            },
+            {
+                "id": "p-turmeric",
+                "user_id": "u-cook-1",
+                "name": "turmeric",
+                "tracking_mode": "exact",
+                "quantity": "50",
+                "unit": "g",
+                "stock_status": "enough",
+                "quantity_label": "50 g",
+            },
+        ]
+        ingredients = [
+            {"name": "onion", "quantity": "1 medium (approx 100g)", "unit": None, "role": "core"},
+            {"name": "garlic", "quantity": "2 cloves (~10 g)", "unit": None, "role": "core"},
+            {"name": "rice", "quantity": "2000", "unit": "g", "role": "core"},
+            {"name": "turmeric", "quantity": "1", "unit": "tsp", "role": "flexible"},
+        ]
+        plan = plan_meal(ingredients, pantry, recipe_servings=2, chosen_servings=2, user_id="u-cook-1")
+
+        onion_line = next(l for l in plan["lines"] if l["ingredient"] == "onion")
+        self.assertEqual(onion_line["state"], "enough")
+        self.assertFalse(onion_line["unit_mismatch"])
+        self.assertEqual(onion_line["display_quantity"], "1 medium (approx 100g)")
+        self.assertEqual(onion_line["required_quantity"], "100")
+        self.assertEqual(onion_line["required_unit"], "g")
+        self.assertEqual(onion_line["projected_quantity"], "400")
+        self.assertEqual(onion_line["projected_unit"], "g")
+
+        garlic_line = next(l for l in plan["lines"] if l["ingredient"] == "garlic")
+        self.assertFalse(garlic_line["unit_mismatch"])
+        self.assertEqual(garlic_line["required_quantity"], "10")
+        self.assertEqual(garlic_line["required_unit"], "g")
+        self.assertEqual(garlic_line["projected_quantity"], "90")
+
+        rice_line = next(l for l in plan["lines"] if l["ingredient"] == "rice")
+        self.assertEqual(rice_line["state"], "short")
+        self.assertEqual(rice_line["shortfall_quantity"], "750")
+        self.assertEqual(rice_line["shortfall_unit"], "g")
+        self.assertEqual(rice_line["shortfall_amount"], "750 g")
+        self.assertEqual(rice_line["projected_quantity"], "0")
+        self.assertEqual(compute_shortfall("1250", "g", "2000", "g"), {"quantity": "750", "unit": "g", "display": "750 g"})
+
+        turmeric_line = next(l for l in plan["lines"] if l["ingredient"] == "turmeric")
+        self.assertTrue(turmeric_line["unit_mismatch"])
+        self.assertEqual(turmeric_line["spice_estimate"], {"grams": "3", "unit": "g", "label": "Use ~3 g est. (1 tsp)"})
 
 
 if __name__ == "__main__":

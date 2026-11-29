@@ -5,6 +5,7 @@ Mass (g, kg) and volume (ml, L, tsp, tbsp, fl oz, cup) convert strictly inside t
 """
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import re
 from typing import Optional
 
 UNITS = ("g", "kg", "ml", "L", "count")
@@ -293,10 +294,30 @@ def display_stock(row: dict) -> str:
     return status.capitalize()
 
 
-def parse_recipe_amount(quantity, unit) -> Optional[tuple[str, str]]:
-    """A recipe amount we can compare. Keeps recipe units (e.g. tbsp, cup) intact for display/conversion."""
-    unit_text = (unit or "").strip()
-    quantity_text = "" if quantity is None else str(quantity).strip()
+_PARENTHETICAL_RE = re.compile(r"\([^)]*\)")
+_PARENTHETICAL_ESTIMATE_RE = re.compile(
+    r"\(\s*(?:approx\.?|about|around|roughly|ca\.?|~)?\s*(\d+(?:\.\d+)?|\d+\s*/\s*\d+)\s*([A-Za-z.]+(?:\s+[A-Za-z.]+)?)\s*\)",
+    re.IGNORECASE,
+)
+
+
+def extract_parenthetical_estimate(text: Optional[str]) -> Optional[tuple[str, str]]:
+    """Extract a parenthetical metric/volume/weight estimate like '(approx 100g)' or '(~10 g)'."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+    for match in _PARENTHETICAL_ESTIMATE_RE.finditer(raw):
+        amount = _number_token(match.group(1))
+        unit_raw = " ".join(match.group(2).strip().rstrip(".").split())
+        canon = canonical_unit(unit_raw)
+        if not canon and "." in match.group(2):
+            canon = canonical_unit(match.group(2).strip())
+        if amount is not None and canon:
+            return format_decimal(amount), canon
+    return None
+
+
+def _parse_primary_recipe_pair(quantity_text: str, unit_text: str) -> Optional[tuple[str, str]]:
     if unit_text and quantity_text:
         parsed = _parse_amount_and_unit(f"{quantity_text} {unit_text}")
         if parsed is not None:
@@ -308,6 +329,128 @@ def parse_recipe_amount(quantity, unit) -> Optional[tuple[str, str]]:
     parsed = _parse_amount_and_unit(quantity_text)
     if parsed is not None:
         return format_decimal(parsed[0]), parsed[1]
+    return None
+
+
+def parse_recipe_amount_details(quantity, unit=None) -> dict:
+    """Return display text plus both primary parsed (amount, unit) and parenthetical estimate."""
+    unit_text = (unit or "").strip()
+    quantity_text = "" if quantity is None else str(quantity).strip()
+
+    if quantity_text and unit_text and unit_text.lower() not in quantity_text.lower():
+        display_quantity = f"{quantity_text} {unit_text}".strip()
+    else:
+        display_quantity = quantity_text or unit_text
+
+    clean_qty = " ".join(_PARENTHETICAL_RE.sub(" ", quantity_text).split())
+    clean_unit = " ".join(_PARENTHETICAL_RE.sub(" ", unit_text).split())
+    primary = _parse_primary_recipe_pair(clean_qty, clean_unit)
+
+    est = extract_parenthetical_estimate(quantity_text) or extract_parenthetical_estimate(unit_text)
+    if est is None and display_quantity:
+        est = extract_parenthetical_estimate(display_quantity)
+
+    return {
+        "display_quantity": display_quantity or None,
+        "primary": primary,
+        "estimated_amount": est[0] if est else None,
+        "estimated_unit": est[1] if est else None,
+    }
+
+
+SPICE_GRAMS_PER_TSP: dict[str, Decimal] = {
+    "turmeric": Decimal("3.0"),
+    "ground turmeric": Decimal("3.0"),
+    "turmeric powder": Decimal("3.0"),
+    "cumin": Decimal("2.5"),
+    "ground cumin": Decimal("2.5"),
+    "cumin powder": Decimal("2.5"),
+    "chili powder": Decimal("2.5"),
+    "chilli powder": Decimal("2.5"),
+    "red chili powder": Decimal("2.5"),
+    "red chilli powder": Decimal("2.5"),
+    "kashmiri chili powder": Decimal("2.5"),
+    "kashmiri red chili powder": Decimal("2.5"),
+    "garam masala": Decimal("2.5"),
+    "salt": Decimal("5.5"),
+    "kosher salt": Decimal("4.5"),
+    "sea salt": Decimal("5.5"),
+    "black pepper": Decimal("2.3"),
+    "ground black pepper": Decimal("2.3"),
+    "pepper": Decimal("2.3"),
+    "paprika": Decimal("2.3"),
+    "smoked paprika": Decimal("2.3"),
+    "coriander powder": Decimal("2.0"),
+    "ground coriander": Decimal("2.0"),
+    "cinnamon": Decimal("2.6"),
+    "ground cinnamon": Decimal("2.6"),
+    "garlic powder": Decimal("3.0"),
+    "ginger powder": Decimal("2.0"),
+    "ground ginger": Decimal("2.0"),
+    "curry powder": Decimal("2.5"),
+    "cayenne": Decimal("2.0"),
+    "cayenne pepper": Decimal("2.0"),
+    "chaat masala": Decimal("2.5"),
+    "kitchen king masala": Decimal("2.5"),
+    "cardamom powder": Decimal("2.0"),
+    "ground cardamom": Decimal("2.0"),
+}
+
+
+def estimate_spice_grams(
+    ingredient_name: str,
+    required_quantity,
+    required_unit: Optional[str],
+    available_unit: Optional[str],
+) -> Optional[dict]:
+    """Return an opt-in gram estimate for common dry spices when recipe uses tsp/tbsp and pantry tracks g/kg.
+
+    Strict mass-vs-volume guardrails remain unchanged; callers must only surface this as a user-confirmed hint.
+    """
+    if required_quantity in (None, "") or not required_unit or not available_unit:
+        return None
+    canon_avail = canonical_unit(available_unit)
+    canon_req = canonical_unit(required_unit)
+    if canon_avail not in {"g", "kg"} or canon_req not in {"tsp", "tbsp"}:
+        return None
+    try:
+        req_amt = D(required_quantity)
+    except QuantityError:
+        return None
+    if req_amt <= 0:
+        return None
+
+    cleaned_name = " ".join(re.sub(r"[^a-z0-9\s]+", " ", (ingredient_name or "").lower()).split())
+    if not cleaned_name:
+        return None
+    grams_per_tsp = SPICE_GRAMS_PER_TSP.get(cleaned_name)
+    if grams_per_tsp is None:
+        # Match longest known spice phrase contained in the ingredient name (e.g. "kashmiri chili powder").
+        for key in sorted(SPICE_GRAMS_PER_TSP, key=len, reverse=True):
+            if re.search(rf"\b{re.escape(key)}\b", cleaned_name):
+                grams_per_tsp = SPICE_GRAMS_PER_TSP[key]
+                break
+    if grams_per_tsp is None:
+        return None
+
+    tsp_factor = Decimal("3") if canon_req == "tbsp" else Decimal("1")
+    estimated_g = (req_amt * tsp_factor * grams_per_tsp).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP)
+    grams_str = format_decimal(estimated_g)
+    req_str = format_decimal(req_amt)
+    return {
+        "grams": grams_str,
+        "unit": "g",
+        "label": f"Use ~{grams_str} g est. ({req_str} {canon_req})",
+    }
+
+
+def parse_recipe_amount(quantity, unit) -> Optional[tuple[str, str]]:
+    """A recipe amount we can compare. Keeps recipe units (e.g. tbsp, cup) intact for display/conversion."""
+    details = parse_recipe_amount_details(quantity, unit)
+    if details["primary"] is not None:
+        return details["primary"]
+    if details["estimated_amount"] is not None and details["estimated_unit"] is not None:
+        return details["estimated_amount"], details["estimated_unit"]
     return None
 
 
@@ -555,6 +698,8 @@ _UNSPECIFIED_UNIT_TOKENS = {
 
 def is_unspecified_quantity(quantity, unit: Optional[str] = None) -> bool:
     """Return True when a recipe amount is qualitative ('to taste', 'pinch', etc.) or empty."""
+    if parse_recipe_amount(quantity, unit) is not None:
+        return False
     qty_text = "" if quantity is None else str(quantity).strip()
     unit_text = (unit or "").strip()
     if not qty_text and not unit_text:
@@ -571,6 +716,8 @@ def is_unspecified_quantity(quantity, unit: Optional[str] = None) -> bool:
 
 def has_incompatible_measured_unit(quantity, unit: Optional[str] = None) -> bool:
     """Return True only when an explicit numeric amount has an unconvertible measured unit."""
+    if parse_recipe_amount(quantity, unit) is not None:
+        return False
     if is_unspecified_quantity(quantity, unit):
         return False
     qty_text = "" if quantity is None else str(quantity).strip()

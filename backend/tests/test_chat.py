@@ -295,6 +295,100 @@ class DualModeChatTests(unittest.TestCase):
             (10, 25, 35),
         )
 
+    def test_saving_37_minute_ai_suggestion_preserves_times_and_source_type(self):
+        class _RecipeQuery:
+            def __init__(self, store, table_name, reject_extra_columns=False):
+                self.store = store
+                self.table_name = table_name
+                self.reject_extra_columns = reject_extra_columns
+                self.mode = "select"
+                self.payload = None
+                self.filters = []
+                self._limit = None
+
+            def select(self, *_args, **_kwargs):
+                return self
+
+            def insert(self, payload):
+                self.mode = "insert"
+                self.payload = payload
+                return self
+
+            def eq(self, col, val):
+                self.filters.append((col, val))
+                return self
+
+            def limit(self, count):
+                self._limit = count
+                return self
+
+            def execute(self):
+                rows = self.store.tables.setdefault(self.table_name, [])
+                if self.mode == "insert":
+                    row = dict(self.payload)
+                    if self.reject_extra_columns and any(
+                        k in row for k in ("cook_time_minutes", "total_time_minutes", "source_type")
+                    ):
+                        raise Exception(
+                            "PGRST204: Could not find the 'cook_time_minutes' column of 'recipes' in the schema cache"
+                        )
+                    row.setdefault("id", f"r-{len(rows) + 1}")
+                    rows.append(row)
+                    return _Result([dict(row)])
+                matched = [dict(r) for r in rows if all(r.get(c) == v for c, v in self.filters)]
+                if self._limit is not None:
+                    matched = matched[: self._limit]
+                return _Result(matched)
+
+        class _RecipeDB:
+            def __init__(self, reject_extra_columns=False):
+                self.tables = {"recipes": []}
+                self.reject_extra_columns = reject_extra_columns
+
+            def table(self, name):
+                return _RecipeQuery(self, name, reject_extra_columns=self.reject_extra_columns)
+
+        payload = {
+            "title": "Spiced Egg Bhurji Rice",
+            "creator_handle": None,
+            "prep_time_minutes": 10,
+            "cook_time_minutes": 27,
+            "total_time_minutes": 37,
+            "servings": 2,
+            "ingredients": [{"name": "onion", "quantity": "100", "unit": "g", "note": "1 medium", "role": "core"}],
+            "steps": [
+                {"step_number": 1, "instruction": "Cook onions and spices for 10 minutes.", "timing_minutes": 10},
+                {"step_number": 2, "instruction": "Scramble eggs with rice for 15 minutes.", "timing_minutes": 15},
+            ],
+            "tags": ["Breakfast"],
+            "extraction_status": "complete",
+            "missing_fields": [],
+            "source_url": None,
+            "raw_caption": "Savory spiced scrambled eggs tossed with cooked rice.",
+            "source_type": "ai_suggestion",
+        }
+
+        for reject_cols in (False, True):
+            fake_db = _RecipeDB(reject_extra_columns=reject_cols)
+            with patch.dict(os.environ, {"ENV": "test"}), patch.object(main, "get_supabase", return_value=fake_db):
+                create_resp = self.client.post("/api/recipes", headers={"X-User-Id": "u-save-1"}, json=payload)
+                self.assertEqual(create_resp.status_code, 200, create_resp.text)
+                created = create_resp.json()
+                self.assertEqual(created["prep_time_minutes"], 10)
+                self.assertEqual(created["cook_time_minutes"], 27)
+                self.assertEqual(created["total_time_minutes"], 37)
+                self.assertEqual(created["source_type"], "ai_suggestion")
+                self.assertEqual(created["raw_caption"], "Savory spiced scrambled eggs tossed with cooked rice.")
+
+                get_resp = self.client.get(f"/api/recipes/{created['id']}", headers={"X-User-Id": "u-save-1"})
+                self.assertEqual(get_resp.status_code, 200, get_resp.text)
+                fetched = get_resp.json()
+                self.assertEqual(fetched["prep_time_minutes"], 10)
+                self.assertEqual(fetched["cook_time_minutes"], 27)
+                self.assertEqual(fetched["total_time_minutes"], 37)
+                self.assertEqual(fetched["source_type"], "ai_suggestion")
+                self.assertEqual(fetched["raw_caption"], "Savory spiced scrambled eggs tossed with cooked rice.")
+
 
 if __name__ == "__main__":
     unittest.main()

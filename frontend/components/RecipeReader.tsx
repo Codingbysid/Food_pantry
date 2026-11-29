@@ -19,6 +19,19 @@ export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: Rec
   const tags = recipe.tags ?? [];
   const ingredients = recipe.ingredients ?? [];
   const steps = recipe.steps ?? [];
+  const resolvedSourceType =
+    recipe.source_type ??
+    (recipe.source_url && /instagram\.com|instagr\.am/i.test(recipe.source_url)
+      ? "instagram"
+      : recipe.raw_caption?.startsWith("AI Suggestion")
+        ? "ai_suggestion"
+        : "manual");
+  const captionSectionLabel =
+    resolvedSourceType === "instagram"
+      ? "Original reel caption"
+      : resolvedSourceType === "ai_suggestion"
+        ? "AI Notes"
+        : "Recipe Overview";
 
   return (
     <article className="flex flex-col gap-5">
@@ -91,6 +104,15 @@ export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: Rec
 
         {/* Metadata info */}
         <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-muted">
+          {resolvedSourceType === "ai_suggestion" ? (
+            <span className="inline-flex items-center rounded-full bg-[#e7f3ef] px-2.5 py-0.5 text-xs font-semibold text-herb">
+              AI-Generated Recipe
+            </span>
+          ) : resolvedSourceType === "sample" ? (
+            <span className="inline-flex items-center rounded-full bg-[#efeae2] px-2.5 py-0.5 text-xs font-semibold text-ink">
+              Sample Recipe
+            </span>
+          ) : null}
           {recipe.creator_handle ? (
             <span className="font-medium text-ink">by {recipe.creator_handle}</span>
           ) : null}
@@ -106,7 +128,7 @@ export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: Rec
               <span>{recipe.servings} servings</span>
             </span>
           ) : null}
-          {recipe.source_url ? (
+          {resolvedSourceType === "instagram" && recipe.source_url ? (
             <a
               href={recipe.source_url}
               target="_blank"
@@ -142,6 +164,9 @@ export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: Rec
                     {item.unit ? `${item.unit} ` : ""}
                   </span>
                   <span className="text-ink">{item.name}</span>
+                  {item.note ? (
+                    <span className="text-sm text-muted"> ({item.note})</span>
+                  ) : null}
                 </div>
                 <span
                   className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${roleMeta.quiet}`}
@@ -178,7 +203,7 @@ export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: Rec
         </ol>
       </section>
 
-      {/* Original Caption toggle */}
+      {/* Caption / AI Notes toggle */}
       {recipe.raw_caption ? (
         <section className="rounded-3xl bg-[#f6f1e8] p-4 text-sm text-ink/80">
           <button
@@ -186,7 +211,7 @@ export function RecipeReader({ recipe, onEdit, onDelete, deleting = false }: Rec
             onClick={() => setShowCaption(!showCaption)}
             className="flex items-center justify-between w-full font-semibold text-muted text-xs uppercase tracking-wider"
           >
-            <span>Original reel caption</span>
+            <span>{captionSectionLabel}</span>
             <span>{showCaption ? "Hide ▲" : "Show ▼"}</span>
           </button>
           {showCaption ? (
