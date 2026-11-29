@@ -1,8 +1,9 @@
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from auth import get_current_user_id
 from schemas_pantry import ShoppingItemUpdate, ShoppingTransferRequest
 from services.identity import identity, matching_items
 from services.inventory import restock, visible_to
@@ -58,15 +59,13 @@ def _infer_use_soon(name: str, storage: StorageLocation) -> bool:
 
 
 @router.get("/shopping-list")
-def list_shopping_items(x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def list_shopping_items(user_id: Optional[str] = Depends(get_current_user_id)):
     result = _supabase().table("shopping_list").select("*").order("created_at").execute()
     return [row for row in (result.data or []) if visible_to(row, user_id)]
 
 
 @router.patch("/shopping-list/{item_id}")
-def patch_shopping_item(item_id: str, body: ShoppingItemUpdate, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def patch_shopping_item(item_id: str, body: ShoppingItemUpdate, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
     current = supabase.table("shopping_list").select("*").eq("id", item_id).execute().data or []
     if not current or not visible_to(current[0], user_id):
@@ -95,8 +94,7 @@ class CreateShoppingItemRequest(BaseModel):
 
 
 @router.post("/shopping-list")
-def create_shopping_item(body: CreateShoppingItemRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def create_shopping_item(body: CreateShoppingItemRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     clean_name = _clean_name(body.name)
     if not clean_name:
         raise HTTPException(status_code=422, detail="An item needs a name.")
@@ -128,8 +126,7 @@ def create_shopping_item(body: CreateShoppingItemRequest, x_user_id: Optional[st
 
 
 @router.delete("/shopping-list/{item_id}")
-def delete_shopping_item(item_id: str, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def delete_shopping_item(item_id: str, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
     current = supabase.table("shopping_list").select("*").eq("id", item_id).execute().data or []
     if not current or not visible_to(current[0], user_id):
@@ -139,8 +136,7 @@ def delete_shopping_item(item_id: str, x_user_id: Optional[str] = Header(default
 
 
 @router.post("/shopping-list/move-to-pantry")
-def move_shopping_items_to_pantry(payload: MoveToPantryRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def move_shopping_items_to_pantry(payload: MoveToPantryRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     clean_ids = [item_id.strip() for item_id in payload.item_ids if item_id and item_id.strip()]
     if not clean_ids:
         raise HTTPException(status_code=400, detail="At least one valid item_id is required.")
@@ -255,8 +251,7 @@ def move_shopping_items_to_pantry(payload: MoveToPantryRequest, x_user_id: Optio
 
 
 @router.post("/shopping-list/transfer")
-def transfer_shopping_items(body: ShoppingTransferRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def transfer_shopping_items(body: ShoppingTransferRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
 
     # Try RPC first if available in database

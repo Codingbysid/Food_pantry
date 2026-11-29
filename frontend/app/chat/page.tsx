@@ -32,7 +32,7 @@ export default function ChatPage() {
   }, []);
 
   return (
-    <div className="mx-auto flex h-[calc(100dvh-4rem-env(safe-area-inset-bottom))] w-full max-w-3xl flex-col px-4 pt-6">
+    <div className="mx-auto flex h-[calc(100dvh-4rem)] w-full max-w-3xl flex-col px-4 pt-6">
       <div className="shrink-0">
         <Brand />
         <header className="mb-5 mt-4">

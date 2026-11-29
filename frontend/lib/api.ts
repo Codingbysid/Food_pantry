@@ -11,10 +11,55 @@ import type {
 } from "./pantry";
 import type { IngestResponse, RecipeDraft, SavedRecipe } from "./types";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
 function apiUrl(path: string) {
   return `${API_URL}${path}`;
+}
+
+function getAuthToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const directToken = localStorage.getItem("supabase_access_token") || localStorage.getItem("access_token");
+    if (directToken) return directToken;
+
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key && ((key.startsWith("sb-") && key.endsWith("-auth-token")) || key.includes("supabase.auth.token"))) {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const token = parsed?.access_token || parsed?.currentSession?.access_token;
+          if (token) return token;
+        }
+      }
+    }
+
+    if (typeof document !== "undefined" && document.cookie) {
+      const match = document.cookie.match(/(?:^|;\s*)(?:sb-[^=]+-auth-token|sb_access_token|access_token)=([^;]+)/);
+      if (match) {
+        try {
+          const decoded = decodeURIComponent(match[1]);
+          const parsed = JSON.parse(decoded);
+          if (parsed?.access_token) return parsed.access_token;
+        } catch {
+          return decodeURIComponent(match[1]);
+        }
+      }
+    }
+  } catch {
+    // Ignore storage/cookie read errors
+  }
+  return null;
+}
+
+function getUserId(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return localStorage.getItem("pantry_user_id") || localStorage.getItem("user_id");
+  } catch {
+    return null;
+  }
 }
 
 async function errorMessage(response: Response) {
@@ -34,7 +79,28 @@ async function errorMessage(response: Response) {
   return `Request failed (${response.status}).`;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
+  const headers = new Headers(options?.headers);
+
+  if (!(options?.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  const token = getAuthToken();
+  if (token && !headers.has("Authorization")) {
+    headers.set("Authorization", `Bearer ${token}`);
+  }
+
+  const userId = getUserId();
+  if (userId && !headers.has("X-User-Id")) {
+    headers.set("X-User-Id", userId);
+  }
+
+  const init: RequestInit = {
+    ...options,
+    headers,
+  };
+
   let response: Response;
   try {
     response = await fetch(apiUrl(path), init);
@@ -44,6 +110,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) throw new Error(await errorMessage(response));
   return response.json() as Promise<T>;
 }
+
+export const request = apiFetch;
 
 const inflightIngest = new Map<string, Promise<IngestResponse>>();
 

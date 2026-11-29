@@ -1,8 +1,9 @@
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 
+from auth import get_current_user_id
 from schemas_pantry import (
     CookConfirmRequest,
     CookUndoRequest,
@@ -59,8 +60,7 @@ def _save_item(supabase, row: dict) -> dict:
 
 
 @router.post("/pantry/{item_id}/add-stock")
-def add_stock_route(item_id: str, body: StockAmountRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def add_stock_route(item_id: str, body: StockAmountRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
     row = _find_item(supabase, item_id, user_id)
     if row.get("tracking_mode") != "exact" or row.get("quantity") in (None, "") or not row.get("unit"):
@@ -78,8 +78,7 @@ def add_stock_route(item_id: str, body: StockAmountRequest, x_user_id: Optional[
 
 
 @router.post("/pantry/{item_id}/set-remaining")
-def set_remaining_route(item_id: str, body: StockAmountRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def set_remaining_route(item_id: str, body: StockAmountRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
     row = _find_item(supabase, item_id, user_id)
     try:
@@ -91,8 +90,7 @@ def set_remaining_route(item_id: str, body: StockAmountRequest, x_user_id: Optio
 
 
 @router.post("/pantry/{item_id}/mark-out")
-def mark_out_route(item_id: str, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def mark_out_route(item_id: str, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
     row = _find_item(supabase, item_id, user_id)
     if row.get("tracking_mode") == "exact" and row.get("unit"):
@@ -109,16 +107,14 @@ def mark_out_route(item_id: str, x_user_id: Optional[str] = Header(default=None)
 
 
 @router.post("/pantry/quantity-check")
-def quantity_check(body: MealPlanRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def quantity_check(body: MealPlanRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     pantry = _owned_pantry(_supabase(), user_id)
     ingredients = [item.model_dump() for item in body.ingredients]
     return plan_meal(ingredients, pantry, body.recipe_servings, body.servings, user_id)
 
 
 @router.post("/pantry/cook/preview")
-def cook_preview(body: MealPlanRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def cook_preview(body: MealPlanRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     pantry = _owned_pantry(_supabase(), user_id)
     plan = plan_meal([item.model_dump() for item in body.ingredients], pantry, body.recipe_servings, body.servings, user_id)
     for line in plan["lines"]:
@@ -147,8 +143,7 @@ def _persist(supabase, items: list[dict], events: list[dict], result: dict) -> N
 
 
 @router.post("/pantry/cook/confirm")
-def cook_confirm(body: CookConfirmRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def cook_confirm(body: CookConfirmRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
 
     # Try RPC first. A number is only a deduction when that pantry row is exact.
@@ -224,8 +219,7 @@ def cook_confirm(body: CookConfirmRequest, x_user_id: Optional[str] = Header(def
 
 
 @router.post("/pantry/cook/undo")
-def cook_undo(body: CookUndoRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def cook_undo(body: CookUndoRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
 
     # Try RPC first
@@ -268,8 +262,7 @@ def cook_undo(body: CookUndoRequest, x_user_id: Optional[str] = Header(default=N
 
 
 @router.post("/shopping-list/from-deficits")
-def add_deficits(body: DeficitShoppingRequest, x_user_id: Optional[str] = Header(default=None)):
-    user_id = _user(x_user_id)
+def add_deficits(body: DeficitShoppingRequest, user_id: Optional[str] = Depends(get_current_user_id)):
     supabase = _supabase()
     existing = [
         row

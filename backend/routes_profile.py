@@ -1,5 +1,8 @@
-from fastapi import APIRouter, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+
+from auth import get_current_user_id
 
 router = APIRouter()
 
@@ -32,24 +35,25 @@ def _supabase():
     return get_supabase()
 
 
-def _get_or_create_profile() -> dict:
+def _get_or_create_profile(user_id: Optional[str] = None) -> dict:
     supabase = _supabase()
-    existing = supabase.table("user_profile").select("*").limit(1).execute()
+    query = supabase.table("user_profile").select("*")
+    if user_id:
+        query = query.eq("user_id", user_id)
+    existing = query.limit(1).execute()
     rows = existing.data or []
     if rows:
         return rows[0]
 
-    inserted = (
-        supabase.table("user_profile")
-        .insert(
-            {
-                "dietary_rules": [],
-                "allergies": [],
-                "custom_categories": DEFAULT_CATEGORIES,
-            }
-        )
-        .execute()
-    )
+    profile_data = {
+        "dietary_rules": [],
+        "allergies": [],
+        "custom_categories": DEFAULT_CATEGORIES,
+    }
+    if user_id:
+        profile_data["user_id"] = user_id
+
+    inserted = supabase.table("user_profile").insert(profile_data).execute()
     created = inserted.data or []
     if not created:
         raise HTTPException(status_code=502, detail="Could not create a kitchen profile.")
@@ -57,13 +61,13 @@ def _get_or_create_profile() -> dict:
 
 
 @router.get("/profile")
-def get_user_profile():
-    return _get_or_create_profile()
+def get_user_profile(user_id: Optional[str] = Depends(get_current_user_id)):
+    return _get_or_create_profile(user_id)
 
 
 @router.put("/profile")
-def update_user_profile(payload: UserProfileUpdate):
-    existing = _get_or_create_profile()
+def update_user_profile(payload: UserProfileUpdate, user_id: Optional[str] = Depends(get_current_user_id)):
+    existing = _get_or_create_profile(user_id)
     updated = {
         "dietary_rules": _clean_tags(payload.dietary_rules),
         "allergies": _clean_tags(payload.allergies),
