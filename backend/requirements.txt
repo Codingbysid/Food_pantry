@@ -6,3 +6,4 @@ supabase
 pydantic
 python-multipart
 python-dotenv
+PyJWT[crypto]
