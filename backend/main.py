@@ -2,6 +2,7 @@ import json
 import logging
 import os
 import re
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 from uuid import uuid4
@@ -38,7 +39,41 @@ load_dotenv(override=True)
 
 logger = logging.getLogger("pantry.api")
 
-app = FastAPI(title="Pantry API", version="0.1.0")
+_IS_PRODUCTION = (os.environ.get("ENV") or "").strip().lower() == "production"
+_MAX_BODY_BYTES = 12_000_000
+_PRODUCTION_WEB_ORIGIN = "https://food-pantry-chi.vercel.app"
+
+
+def _log_missing_production_config() -> None:
+    if (os.environ.get("ENV") or "").strip().lower() != "production":
+        return
+    missing = []
+    if not (os.environ.get("SUPABASE_URL") or "").strip():
+        missing.append("SUPABASE_URL")
+    if not (os.environ.get("SUPABASE_SERVICE_ROLE_KEY") or os.environ.get("SUPABASE_KEY") or "").strip():
+        missing.append("SUPABASE_SERVICE_ROLE_KEY")
+    if not (os.environ.get("SUPABASE_JWT_SECRET") or "").strip():
+        missing.append("SUPABASE_JWT_SECRET")
+    if not (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or "").strip():
+        missing.append("GEMINI_API_KEY")
+    if missing:
+        logger.error("missing_configuration names=%s", ",".join(missing))
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    _log_missing_production_config()
+    yield
+
+
+app = FastAPI(
+    title="Pantry API",
+    version="0.1.0",
+    docs_url=None if _IS_PRODUCTION else "/docs",
+    redoc_url=None if _IS_PRODUCTION else "/redoc",
+    openapi_url=None if _IS_PRODUCTION else "/openapi.json",
+    lifespan=_lifespan,
+)
 app.include_router(health_router)
 
 app.include_router(profile_router, prefix="/api")
@@ -59,8 +94,24 @@ def _resolve_request_id(request: Request) -> str:
 @app.middleware("http")
 async def attach_request_id(request: Request, call_next):
     request_id = _resolve_request_id(request)
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > _MAX_BODY_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": "Request is too large.", "request_id": request_id},
+                    headers={"X-Request-Id": request_id},
+                )
+        except ValueError:
+            pass
     response = await call_next(request)
     response.headers["X-Request-Id"] = request_id
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
+    response.headers["Cache-Control"] = "no-store"
     return response
 
 
@@ -93,22 +144,23 @@ async def unhandled_exception_handler(request: Request, exc: Exception):
 
 
 def _cors_origins() -> list[str]:
-    defaults = ["http://localhost:3000", "http://127.0.0.1:3000"]
+    """Exact browser origins. Preview deploys are not trusted unless listed."""
+    production = (os.environ.get("ENV") or "").strip().lower() == "production"
     raw = (os.environ.get("ALLOWED_ORIGINS") or "").strip()
-    if not raw:
-        return defaults
-    extras = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
-    return list(dict.fromkeys([*defaults, *extras]))
+    configured = [item.strip().rstrip("/") for item in raw.split(",") if item.strip()]
+    if not configured and production:
+        configured = [_PRODUCTION_WEB_ORIGIN]
+    local = [] if production else ["http://localhost:3000", "http://127.0.0.1:3000"]
+    return list(dict.fromkeys([*configured, *local]))
 
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins(),
-    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    expose_headers=["X-Request-Id"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-Id", "Idempotency-Key", "X-User-Id"],
+    expose_headers=["X-Request-Id", "Retry-After"],
 )
 
 
@@ -139,47 +191,98 @@ def _normalize_source_url(url: str) -> str:
     return normalize_instagram_url(url)
 
 
-@app.post("/api/recipes/ingest-url")
-def ingest_url(body: IngestUrlRequest, request: Request, user_id: Optional[str] = Depends(get_current_user_id)):
-    raw_url = body.url.strip()
-    norm_url = _normalize_source_url(raw_url)
-    norm_trimmed = norm_url.rstrip("/")
-    supabase = get_supabase()
-    try:
-        existing = (
-            supabase.table("recipes")
-            .select("*")
-            .or_(f"source_url.eq.{raw_url},source_url.eq.{norm_url},source_url.eq.{norm_trimmed}")
-            .execute()
-            .data
-            or []
-        )
-        user_existing = [r for r in existing if visible_to(r, user_id)]
-        if not user_existing and norm_url:
-            all_rows = supabase.table("recipes").select("*").execute().data or []
-            user_existing = [
-                r
-                for r in all_rows
-                if visible_to(r, user_id)
-                and r.get("source_url")
-                and _normalize_source_url(str(r.get("source_url"))) == norm_url
-            ]
-        if user_existing:
-            enriched_existing = _enrich_recipe_times(user_existing[0])
-            return {
-                "status": "duplicate",
-                "message": "This recipe is already in your collection.",
-                "recipe": enriched_existing,
-                "recipe_id": enriched_existing.get("id"),
-            }
-    except Exception:
-        pass
+def _require_instagram_url(url: str) -> str:
+    from services.url_safety import UnsafeURL, canonicalize_instagram_url
 
-    categories = body.user_categories or DEFAULT_CATEGORIES
-    result = extract_recipe_from_reel(norm_url or raw_url, categories, body.fallback_caption)
-    if isinstance(result, dict) and result.get("status") == "needs_fallback":
-        result = {**result, "request_id": _resolve_request_id(request)}
+    try:
+        return canonicalize_instagram_url(url)
+    except UnsafeURL as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+def _reserve_paid_action(user_id: Optional[str], bucket: str) -> None:
+    from services.quotas import FeaturesDisabled, QuotaExceeded, QuotaStoreUnavailable, reserve
+
+    try:
+        reserve(user_id or "", bucket)
+    except QuotaExceeded as exc:
+        raise HTTPException(
+            status_code=429,
+            detail=str(exc),
+            headers={"Retry-After": "86400"},
+        ) from exc
+    except FeaturesDisabled as exc:
+        raise HTTPException(status_code=503, detail="Recipe extraction and chat are temporarily paused.") from exc
+    except QuotaStoreUnavailable as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Usage limits are temporarily unavailable, so this action was not started.",
+        ) from exc
+
+
+_IDEMPOTENCY: dict[tuple[str, str], tuple[str, dict]] = {}
+
+
+def _idempotent_result(user_id: Optional[str], key: Optional[str], fingerprint: str, producer):
+    token = (key or "").strip()
+    if not token:
+        return producer()
+    if len(token) > 80 or not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        raise HTTPException(status_code=400, detail="Idempotency-Key must be 1-80 letters, numbers, _ or -.")
+    cache_key = ((user_id or "anonymous"), token)
+    cached = _IDEMPOTENCY.get(cache_key)
+    if cached:
+        if cached[0] != fingerprint:
+            raise HTTPException(status_code=409, detail="This idempotency key was already used for a different import.")
+        return cached[1]
+    result = producer()
+    if isinstance(result, dict):
+        _IDEMPOTENCY[cache_key] = (fingerprint, result)
     return result
+
+
+@app.post("/api/recipes/ingest-url")
+def ingest_url(
+    body: IngestUrlRequest,
+    request: Request,
+    user_id: Optional[str] = Depends(get_current_user_id),
+    idempotency_key: Optional[str] = Header(default=None),
+):
+    norm_url = _require_instagram_url(body.url)
+
+    def produce():
+        try:
+            supabase = get_supabase()
+            existing = (
+                supabase.table("recipes")
+                .select("*")
+                .eq("source_url", norm_url)
+                .execute()
+                .data
+                or []
+            )
+            user_existing = [r for r in existing if visible_to(r, user_id)]
+            if user_existing:
+                enriched_existing = _enrich_recipe_times(user_existing[0])
+                return {
+                    "status": "duplicate",
+                    "message": "This recipe is already in your collection.",
+                    "recipe": enriched_existing,
+                    "recipe_id": enriched_existing.get("id"),
+                }
+        except Exception:
+            pass
+
+        from services.quotas import IMPORT_BUCKET
+
+        _reserve_paid_action(user_id, IMPORT_BUCKET)
+        categories = body.user_categories or DEFAULT_CATEGORIES
+        result = extract_recipe_from_reel(norm_url, categories, body.fallback_caption)
+        if isinstance(result, dict) and result.get("status") == "needs_fallback":
+            result = {**result, "request_id": _resolve_request_id(request)}
+        return result
+
+    return _idempotent_result(user_id, idempotency_key, norm_url, produce)
 
 
 @app.post("/api/recipes/ingest-fallback")
@@ -188,14 +291,29 @@ async def ingest_fallback(
     caption: Optional[str] = Form(None),
     user_categories: Optional[str] = Form(None),
     images: Optional[list[UploadFile]] = File(None),
+    user_id: Optional[str] = Depends(get_current_user_id),
 ):
+    from services.uploads import MAX_IMAGES, UploadRejected, validate_image
+
+    if caption and len(caption) > 20_000:
+        raise HTTPException(status_code=422, detail="Caption is too long.")
+    uploads = images or []
+    if len(uploads) > MAX_IMAGES:
+        raise HTTPException(status_code=422, detail="Upload at most 4 images.")
     payloads: list[tuple[bytes, str]] = []
-    for image in images or []:
+    for image in uploads:
         data = await image.read()
         if not data:
             continue
-        payloads.append((data, image.content_type or "image/jpeg"))
+        try:
+            mime = validate_image(data, image.content_type)
+        except UploadRejected as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        payloads.append((data, mime))
 
+    from services.quotas import IMPORT_BUCKET
+
+    _reserve_paid_action(user_id, IMPORT_BUCKET)
     result = extract_recipe_from_fallback(caption, payloads, _categories_from_form(user_categories))
     if isinstance(result, dict) and result.get("status") == "needs_fallback":
         result = {**result, "request_id": _resolve_request_id(request)}
@@ -469,6 +587,9 @@ def adapt_saved_recipe(
     supabase = get_supabase()
     recipe = _recipe_or_404(supabase, recipe_id, user_id)
     pantry, profile = _load_user_pantry_and_profile(supabase, user_id)
+    from services.quotas import AI_BUCKET
+
+    _reserve_paid_action(user_id, AI_BUCKET)
     try:
         current = body.current_adaptation.model_dump() if body.current_adaptation else None
         return adapt_recipe_with_pantry(
@@ -525,6 +646,9 @@ def chat_endpoint(
                 detail="You have no saved recipes yet. Switch to Cook with my pantry or add a recipe first.",
             )
 
+        from services.quotas import AI_BUCKET
+
+        _reserve_paid_action(user_id, AI_BUCKET)
         try:
             current = body.current_adaptation.model_dump() if body.current_adaptation else None
             adaptation = adapt_recipe_with_pantry(
@@ -596,6 +720,9 @@ def chat_endpoint(
             "pantry_count": len(pantry),
         }
 
+    from services.quotas import AI_BUCKET
+
+    _reserve_paid_action(user_id, AI_BUCKET)
     try:
         result = suggest_dishes_from_pantry(
             pantry,
@@ -742,15 +869,24 @@ async def parse_pantry(
     request: Request,
     text_input: Optional[str] = Form(None),
     image: Optional[UploadFile] = File(None),
+    user_id: Optional[str] = Depends(get_current_user_id),
 ):
+    from services.uploads import UploadRejected, validate_image
+
+    if text_input and len(text_input) > 20_000:
+        raise HTTPException(status_code=422, detail="Grocery list is too long.")
     image_bytes = None
     mime = None
     if image is not None:
         image_bytes = await image.read()
-        mime = image.content_type or "image/jpeg"
-        if not image_bytes:
-            image_bytes = None
-            mime = None
+        if image_bytes:
+            try:
+                mime = validate_image(image_bytes, image.content_type)
+            except UploadRejected as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+    from services.quotas import AI_BUCKET
+
+    _reserve_paid_action(user_id, AI_BUCKET)
     try:
         return parse_grocery_input(text_input, image_bytes, mime)
     except ValueError as exc:

@@ -1,9 +1,14 @@
+import logging
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from auth import get_current_user_id
+from auth import _extract_bearer_token, _verify_bearer_token, get_current_user_id
 from services.inventory import visible_to
+from services.sessions import revoke
+
+logger = logging.getLogger("pantry.account")
 
 router = APIRouter()
 
@@ -23,9 +28,14 @@ DEFAULT_CATEGORIES = [
 
 
 class UserProfileUpdate(BaseModel):
-    dietary_rules: list[str] = Field(default_factory=list)
-    allergies: list[str] = Field(default_factory=list)
-    custom_categories: list[str] = Field(default_factory=lambda: DEFAULT_CATEGORIES.copy())
+    dietary_rules: list[str] = Field(default_factory=list, max_length=40)
+    allergies: list[str] = Field(default_factory=list, max_length=40)
+    custom_categories: list[str] = Field(default_factory=lambda: DEFAULT_CATEGORIES.copy(), max_length=40)
+
+
+class DeleteAccountRequest(BaseModel):
+    confirmation: str = Field(max_length=20)
+    password: str = Field(min_length=1, max_length=200)
 
 
 def _clean_tags(items: list[str]) -> list[str]:
@@ -93,14 +103,60 @@ def update_user_profile(payload: UserProfileUpdate, user_id: Optional[str] = Dep
     return rows[0]
 
 
+@router.post("/account/sessions/revoke")
+def revoke_sessions(
+    authorization: Optional[str] = Header(default=None),
+    user_id: Optional[str] = Depends(get_current_user_id),
+):
+    if not user_id:
+        raise HTTPException(status_code=401, detail="Authentication required.", headers={"WWW-Authenticate": "Bearer"})
+    revoke(user_id)
+    token = ""
+    if authorization and authorization.lower().startswith("bearer "):
+        token = authorization.split(None, 1)[1].strip()
+    if token:
+        try:
+            _supabase().auth.admin.sign_out(token, scope="global")
+        except Exception:
+            logger.info("provider_global_sign_out_failed user_id=%s", user_id)
+    return {
+        "revoked": True,
+        "detail": "Refresh sessions were revoked. An access token already issued can remain usable until it expires, usually within one hour, and this API rejects it once the revocation stamp is visible.",
+    }
+
+
 @router.delete("/account")
-def delete_user_account(user_id: Optional[str] = Depends(get_current_user_id)):
+async def delete_user_account(request: Request, user_id: Optional[str] = Depends(get_current_user_id)):
     if not user_id:
         raise HTTPException(
             status_code=401,
             detail="Authentication required to delete an account.",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = None
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Type DELETE and enter your password to confirm.")
+    try:
+        body = DeleteAccountRequest.model_validate(payload)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Type DELETE and enter your password to confirm.") from exc
+    if body.confirmation != "DELETE":
+        raise HTTPException(status_code=400, detail="Type DELETE to confirm account deletion.")
+    token = _extract_bearer_token(request.headers.get("authorization"))
+    principal = _verify_bearer_token(token) if token else None
+    email = principal.email if principal else None
+    if not email:
+        raise HTTPException(
+            status_code=400,
+            detail="Sign in again with email and password before deleting this account.",
+        )
+    try:
+        _supabase().auth.sign_in_with_password({"email": email, "password": body.password})
+    except Exception as exc:
+        raise HTTPException(status_code=401, detail="Password confirmation failed.") from exc
     try:
         _supabase().auth.admin.delete_user(user_id)
     except HTTPException:

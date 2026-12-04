@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { deleteAccount, getProfile, saveProfile } from "@/lib/api";
+import { deleteAccount, getProfile, revokeOtherSessions, saveProfile } from "@/lib/api";
 import { CATEGORIES } from "@/lib/categories";
 import { PROFILE_UPDATED, type UserProfile } from "@/lib/profile";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
@@ -49,7 +49,9 @@ export function SettingsModal({
   const [signingOut, setSigningOut] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleteConfirmText, setDeleteConfirmText] = useState("");
+  const [deletePassword, setDeletePassword] = useState("");
   const [deletingAccount, setDeletingAccount] = useState(false);
+  const [revokingSessions, setRevokingSessions] = useState(false);
   const { toast } = useToast();
 
   useEffect(() => {
@@ -154,12 +156,29 @@ export function SettingsModal({
     }
   }
 
+  async function handleRevokeSessions() {
+    setRevokingSessions(true);
+    setStatus("");
+    try {
+      await revokeOtherSessions();
+      if (isSupabaseConfigured) {
+        await supabase.auth.signOut({ scope: "global" }).catch(() => undefined);
+      }
+      clearLocalAuthKeys();
+      onClose();
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : "Could not sign out other devices.");
+    } finally {
+      setRevokingSessions(false);
+    }
+  }
+
   async function handleDeleteAccount() {
-    if (deleteConfirmText.trim() !== "DELETE") return;
+    if (deleteConfirmText.trim() !== "DELETE" || !deletePassword) return;
     setDeletingAccount(true);
     setStatus("");
     try {
-      await deleteAccount();
+      await deleteAccount(deletePassword);
       if (isSupabaseConfigured) {
         await supabase.auth.signOut().catch(() => undefined);
       }
@@ -260,10 +279,18 @@ export function SettingsModal({
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  disabled={signingOut || deletingAccount}
+                  disabled={signingOut || deletingAccount || revokingSessions}
                   className="h-11 rounded-2xl bg-paper px-4 text-sm font-semibold text-ink ring-1 ring-black/10 disabled:opacity-50"
                 >
                   {signingOut ? "Signing out…" : "Sign Out"}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleRevokeSessions}
+                  disabled={signingOut || deletingAccount || revokingSessions}
+                  className="h-11 rounded-2xl bg-paper px-4 text-sm font-semibold text-ink ring-1 ring-black/10 disabled:opacity-50"
+                >
+                  {revokingSessions ? "Signing out…" : "Sign out all devices"}
                 </button>
                 {!confirmDeleteOpen ? (
                   <button
@@ -272,7 +299,7 @@ export function SettingsModal({
                       setConfirmDeleteOpen(true);
                       setDeleteConfirmText("");
                     }}
-                    disabled={signingOut || deletingAccount}
+                    disabled={signingOut || deletingAccount || revokingSessions}
                     className="h-11 rounded-2xl bg-[#fde8e2] px-4 text-sm font-semibold text-[#9a3412] disabled:opacity-50"
                   >
                     Delete Account
@@ -298,6 +325,17 @@ export function SettingsModal({
                     autoComplete="off"
                     className="h-11 w-full rounded-xl bg-card px-3 text-sm ring-1 ring-[#9a3412]/30 outline-none"
                   />
+                  <label htmlFor="delete-account-password" className="block text-xs font-semibold text-[#9a3412]">
+                    Current password
+                  </label>
+                  <input
+                    id="delete-account-password"
+                    type="password"
+                    value={deletePassword}
+                    onChange={(e) => setDeletePassword(e.target.value)}
+                    autoComplete="current-password"
+                    className="h-11 w-full rounded-xl bg-card px-3 text-sm ring-1 ring-[#9a3412]/30 outline-none"
+                  />
                   <div className="flex gap-2">
                     <button
                       type="button"
@@ -313,7 +351,7 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={handleDeleteAccount}
-                      disabled={deletingAccount || deleteConfirmText.trim() !== "DELETE"}
+                      disabled={deletingAccount || deleteConfirmText.trim() !== "DELETE" || !deletePassword}
                       className="h-10 rounded-xl bg-[#9a3412] px-4 text-sm font-semibold text-white disabled:opacity-40"
                     >
                       {deletingAccount ? "Deleting…" : "Confirm permanent deletion"}

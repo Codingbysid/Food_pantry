@@ -6,14 +6,16 @@ from services.recipe_time import reconcile_recipe_times
 
 
 class Ingredient(BaseModel):
-    name: str
+    name: str = Field(max_length=160)
     quantity: Optional[str] = Field(
         None,
+        max_length=40,
         description="Creator-stated amount, copied exactly. An estimate belongs in missing_fields with an Estimated: prefix, not as if the creator stated it.",
     )
-    unit: Optional[str] = None
+    unit: Optional[str] = Field(None, max_length=20)
     note: Optional[str] = Field(
         None,
+        max_length=300,
         description="Optional human-readable prep or size note (e.g. '1 medium, finely chopped') paired with numeric quantity+unit.",
     )
     role: Literal["core", "flexible", "garnish"] = Field(
@@ -22,24 +24,25 @@ class Ingredient(BaseModel):
 
 
 class RecipeStep(BaseModel):
-    step_number: int
-    instruction: str
-    timing_minutes: Optional[int] = None
+    step_number: int = Field(ge=1, le=200)
+    instruction: str = Field(max_length=4000)
+    timing_minutes: Optional[int] = Field(None, ge=0, le=1440)
 
 
 class ExtractedRecipe(BaseModel):
-    title: str
+    title: str = Field(max_length=200)
     creator_handle: Optional[str] = None
     prep_time_minutes: Optional[int] = None
     cook_time_minutes: Optional[int] = None
     total_time_minutes: Optional[int] = None
     servings: Optional[int] = None
-    ingredients: list[Ingredient]
-    steps: list[RecipeStep]
-    tags: list[str] = Field(default_factory=list, description="Map to user categories where relevant")
+    ingredients: list[Ingredient] = Field(max_length=80)
+    steps: list[RecipeStep] = Field(max_length=60)
+    tags: list[str] = Field(default_factory=list, max_length=20, description="Map to user categories where relevant")
     extraction_status: Literal["complete", "needs_review"]
     missing_fields: list[str] = Field(
         default_factory=list,
+        max_length=30,
         description="Gaps and estimates. Estimates start with 'Estimated:' and name the value. Leave a value null only when a guess would change the dish.",
     )
     source_type: Optional[Literal["ai_suggestion", "instagram", "manual", "sample"]] = None
@@ -79,19 +82,19 @@ class IngestUrlRequest(BaseModel):
 
 
 class RecipeCreate(BaseModel):
-    source_url: Optional[str] = None
-    creator_handle: Optional[str] = None
-    title: str
+    source_url: Optional[str] = Field(None, max_length=300)
+    creator_handle: Optional[str] = Field(None, max_length=80)
+    title: str = Field(max_length=200)
     prep_time_minutes: Optional[int] = None
     cook_time_minutes: Optional[int] = None
     total_time_minutes: Optional[int] = None
     servings: Optional[int] = None
-    ingredients: list[Ingredient] = Field(default_factory=list)
-    steps: list[RecipeStep] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
+    ingredients: list[Ingredient] = Field(default_factory=list, max_length=80)
+    steps: list[RecipeStep] = Field(default_factory=list, max_length=60)
+    tags: list[str] = Field(default_factory=list, max_length=20)
     extraction_status: Literal["complete", "needs_review"] = "needs_review"
-    missing_fields: list[str] = Field(default_factory=list)
-    raw_caption: Optional[str] = None
+    missing_fields: list[str] = Field(default_factory=list, max_length=30)
+    raw_caption: Optional[str] = Field(None, max_length=20_000)
     source_type: Optional[Literal["ai_suggestion", "instagram", "manual", "sample"]] = None
 
     @model_validator(mode="after")

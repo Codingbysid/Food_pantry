@@ -160,16 +160,16 @@ TEST_SECRET = "reliability-test-jwt-secret-32-bytes-long!!"
 
 def _mint_jwt(sub: str, exp_seconds: int = 3600) -> str:
     now = datetime.now(timezone.utc)
-    return jwt.encode(
-        {
-            "sub": sub,
-            "aud": "authenticated",
-            "iat": int(now.timestamp()),
-            "exp": int((now + timedelta(seconds=exp_seconds)).timestamp()),
-        },
-        TEST_SECRET,
-        algorithm="HS256",
-    )
+    payload = {
+        "sub": sub,
+        "aud": "authenticated",
+        "iat": int(now.timestamp()),
+        "exp": int((now + timedelta(seconds=exp_seconds)).timestamp()),
+    }
+    supabase_url = (os.environ.get("SUPABASE_URL") or "").strip().rstrip("/")
+    if supabase_url:
+        payload["iss"] = f"{supabase_url}/auth/v1"
+    return jwt.encode(payload, TEST_SECRET, algorithm="HS256")
 
 
 class _Res:

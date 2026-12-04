@@ -22,6 +22,9 @@ def make_hs256_jwt(
     secret: str = TEST_JWT_SECRET,
     exp_offset: int = 3600,
     aud: str | None = "authenticated",
+    email: str | None = None,
+    iss: str | None = None,
+    role: str | None = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     payload: dict = {
@@ -31,6 +34,12 @@ def make_hs256_jwt(
     }
     if aud is not None:
         payload["aud"] = aud
+    if email is not None:
+        payload["email"] = email
+    if iss is not None:
+        payload["iss"] = iss
+    if role is not None:
+        payload["role"] = role
     return jwt.encode(payload, secret, algorithm="HS256")
 
 
@@ -94,6 +103,7 @@ class AuthParityTests(unittest.TestCase):
             {
                 "sub": "user-es256-789",
                 "aud": "authenticated",
+                "iss": "https://example.supabase.co/auth/v1",
                 "exp": int((now + timedelta(hours=1)).timestamp()),
             },
             private_key,
@@ -103,6 +113,7 @@ class AuthParityTests(unittest.TestCase):
             {
                 "sub": "user-es256-789",
                 "aud": "authenticated",
+                "iss": "https://example.supabase.co/auth/v1",
                 "exp": int((now - timedelta(minutes=5)).timestamp()),
             },
             private_key,
@@ -112,6 +123,7 @@ class AuthParityTests(unittest.TestCase):
             {
                 "sub": "user-es256-789",
                 "aud": "authenticated",
+                "iss": "https://example.supabase.co/auth/v1",
                 "exp": int((now + timedelta(hours=1)).timestamp()),
             },
             other_private_key,
@@ -279,12 +291,22 @@ class AuthParityTests(unittest.TestCase):
             self.assertEqual(client.delete("/api/account", headers={"X-User-Id": "attacker"}).status_code, 401)
             fake_supabase.auth.admin.delete_user.assert_not_called()
 
-            # Valid Bearer token deletes that user via Supabase Admin API.
-            token = make_hs256_jwt("user-to-delete")
-            res = client.delete("/api/account", headers={"Authorization": f"Bearer {token}"})
+            # Valid Bearer token deletes that user only after the password is confirmed.
+            token = make_hs256_jwt("user-to-delete", email="cook@example.com")
+            fake_supabase.auth.sign_in_with_password.return_value = MagicMock()
+            res = client.request(
+                "DELETE",
+                "/api/account",
+                json={"confirmation": "DELETE", "password": "correct-horse-battery"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.json(), {"deleted": "user-to-delete"})
             fake_supabase.auth.admin.delete_user.assert_called_once_with("user-to-delete")
+            self.assertEqual(
+                fake_supabase.auth.sign_in_with_password.call_args.args[0]["email"],
+                "cook@example.com",
+            )
 
         # Even in test env, deleting an account without a resolved user must return 401.
         with patch.dict(os.environ, {"ENV": "test"}, clear=True):

@@ -120,8 +120,15 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
 
 export const request = apiFetch;
 
-export function deleteAccount() {
-  return apiFetch<{ deleted: string }>("/api/account", { method: "DELETE" });
+export function deleteAccount(password: string) {
+  return apiFetch<{ deleted: string }>("/api/account", {
+    method: "DELETE",
+    body: JSON.stringify({ confirmation: "DELETE", password }),
+  });
+}
+
+export function revokeOtherSessions() {
+  return apiFetch<{ revoked: boolean; detail: string }>("/api/account/sessions/revoke", { method: "POST" });
 }
 
 const inflightIngest = new Map<string, Promise<IngestResponse>>();

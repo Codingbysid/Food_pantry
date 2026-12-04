@@ -65,12 +65,12 @@ class AdaptationDiffResponse(BaseModel):
 
 class ChatMessage(BaseModel):
     role: Literal["user", "assistant"]
-    content: str
+    content: str = Field(max_length=4000)
 
 
 class AdaptRecipeRequest(BaseModel):
-    user_message: str
-    chat_history: list[ChatMessage] = Field(default_factory=list)
+    user_message: str = Field(max_length=2000)
+    chat_history: list[ChatMessage] = Field(default_factory=list, max_length=20)
     current_adaptation: Optional[AdaptationDiffResponse] = None
 
 
@@ -123,10 +123,10 @@ class PantryChatLLMResponse(BaseModel):
 
 
 class UnifiedChatRequest(BaseModel):
-    message: str
+    message: str = Field(max_length=2000)
     mode: Optional[Literal["pantry_cook", "adapt_saved"]] = None
     recipe_id: Optional[str] = None
-    chat_history: list[ChatMessage] = Field(default_factory=list)
+    chat_history: list[ChatMessage] = Field(default_factory=list, max_length=20)
     current_adaptation: Optional[AdaptationDiffResponse] = None
 
 

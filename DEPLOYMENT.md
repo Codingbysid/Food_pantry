@@ -18,6 +18,9 @@ not proof that both deployments succeeded.
   application host. Review schema changes against the deployed database and
   apply migrations separately with a backup. Do not rerun bootstrap SQL on an
   existing database or claim ownership migrations are enabled without checking.
+  Apply `supabase/security_controls.sql` before deploying the API revision that
+  reserves quotas. Without that function, production imports and chat return
+  503 instead of calling Gemini. See `docs/security-runbook.md`.
 
 ## Required backend configuration
 

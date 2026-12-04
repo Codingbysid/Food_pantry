@@ -165,7 +165,7 @@ class Sprint1ApiTests(unittest.TestCase):
     def test_fallback_forwards_screenshot_bytes(self):
         def fake_extract(caption, images, categories):
             self.assertEqual(caption, "2 eggs, salt")
-            self.assertEqual(images[0][0], b"png-bytes")
+            self.assertTrue(images[0][0].startswith(b"\x89PNG\r\n\x1a\n"))
             self.assertEqual(images[0][1], "image/png")
             self.assertIn("Indian", categories)
             return {"status": "ok", "recipe": RECIPE, "raw_caption": caption}
@@ -174,7 +174,7 @@ class Sprint1ApiTests(unittest.TestCase):
             response = self.client.post(
                 "/api/recipes/ingest-fallback",
                 data={"caption": "2 eggs, salt", "user_categories": "Indian, Quick dinners"},
-                files=[("images", ("shot.png", b"png-bytes", "image/png"))],
+                files=[("images", ("shot.png", b"\x89PNG\r\n\x1a\n" + b"png-bytes", "image/png"))],
             )
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["recipe"]["title"], "Ghee eggs")

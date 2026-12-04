@@ -19,6 +19,7 @@ jobs:
           cache: pip
           cache-dependency-path: backend/requirements.txt
       - run: pip install -r backend/requirements.txt pytest
+      - run: python scripts/secret_scan.py
       - run: python -m pytest -q
         working-directory: backend
   frontend:
